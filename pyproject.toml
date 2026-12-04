@@ -46,6 +46,9 @@ dev = [
 [tool.uv.sources]
 mllam-data-prep = { path = "./mllam-data-prep", editable = true }
 neural-lam = { path = "./neural-lam", editable = true }
+# closest_point with tolerances relative to the triangle size: fixes the m2g
+# containing triangle of the triangular graphs on fine meshes
+trimesh = { git = "https://github.com/observingClouds/trimesh", branch = "fix/closest-point-relative-tolerance" }
 
 [tool.pixi.workspace]
 channels = ["conda-forge"]
