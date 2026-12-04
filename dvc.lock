@@ -153,12 +153,20 @@ stages:
       size: 334935821
       nfiles: 99
   create_domain_specific_datastores:
-    cmd: uv run python src/create_datastores.py --domains domain01 domain02 
-      domain03 domain04 --boundary-input-variables u_10m v_10m qv_2m tqc_dia 
-      t_2m lhfl_s shfl_s rain_gsp_rate pres_sfc t_seasfc sob_t thb_t 
-      --interior-input-variables u_10m v_10m qv_2m tqc_dia t_2m lhfl_s shfl_s 
-      rain_gsp_rate pres_sfc sob_t thb_t
+    cmd: uv run python src/create_datastores.py --cell-order canonical --domains
+      domain01 domain02 domain03 domain04 --boundary-input-variables u_10m v_10m
+      qv_2m tqc_dia t_2m lhfl_s shfl_s rain_gsp_rate pres_sfc t_seasfc sob_t 
+      thb_t --interior-input-variables u_10m v_10m qv_2m tqc_dia t_2m lhfl_s 
+      shfl_s rain_gsp_rate pres_sfc sob_t thb_t
     deps:
+    - path: data/domains.py
+      hash: md5
+      md5: 07ba0670a7adfb61a346c618164f6bc0
+      size: 8447
+    - path: data/grid_topo.nc
+      hash: md5
+      md5: d7f32582dcb19e2f05b03561f043cb64
+      size: 518949509
     - path: data/template/config.yaml
       hash: md5
       md5: e24d3be6fee8fdfa3e36d04e9065521f
@@ -173,11 +181,16 @@ stages:
       size: 2939
     - path: src/create_datastores.py
       hash: md5
-      md5: c8f4a98a13eb063fed71f9fee3de7d6a
-      size: 4165
+      md5: 453e4ceaa5d0d3b77366945a9a213c58
+      size: 6208
+    - path: src/icon_domains.py
+      hash: md5
+      md5: aae12bbb26aa2a5663fcdc5196bbefff
+      size: 19156
     params:
       params.yaml:
         mllam-data-prep:
+          cell-order: canonical
           domains:
           - domain01
           - domain02
@@ -211,9 +224,9 @@ stages:
     outs:
     - path: data/experiment/config
       hash: md5
-      md5: 8bb57cf4773048956ec5cfe31e61878f.dir
-      size: 34365036
-      nfiles: 12
+      md5: 34b8cf8950855a0c5a09c01cf836e114.dir
+      size: 36468239
+      nfiles: 15
   create_interior_datastore_zarrs@domain01:
     cmd: export DVC_WORKING_DIR=$(pwd); uv run --reinstall-package 
       mllam-data-prep mllam_data_prep 
@@ -518,8 +531,8 @@ stages:
       size: 6071
     - path: src/icon_domains.py
       hash: md5
-      md5: a4c02c048bc7363cfe2f7cd8870e2cb0
-      size: 13824
+      md5: aae12bbb26aa2a5663fcdc5196bbefff
+      size: 19156
     params:
       params.yaml:
         domain-finder.reference-domain: domain01
@@ -552,8 +565,8 @@ stages:
       size: 6071
     - path: src/icon_domains.py
       hash: md5
-      md5: a4c02c048bc7363cfe2f7cd8870e2cb0
-      size: 13824
+      md5: aae12bbb26aa2a5663fcdc5196bbefff
+      size: 19156
     params:
       params.yaml:
         domain-finder.reference-domain: domain01

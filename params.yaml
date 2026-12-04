@@ -43,6 +43,10 @@ train-domains:
 - domain04
 
 mllam-data-prep:
+  # order of the interior cells in the datastores: index (ICON cell index) or
+  # canonical (lattice position in the parallelogram, src/icon_domains.py:canonical_order;
+  # identical for all domains of the same shape, so one graph fits all of them)
+  cell-order: canonical
   # all domains for which datastores and graphs are created (training + evaluation)
   domains:
   - domain01

@@ -301,6 +301,108 @@ def _greedy(domains: list[Domain], used: set[int]) -> list[Domain]:
     return chosen
 
 
+@dataclass
+class CanonicalOrder:
+    """Cells and vertices of a parallelogram domain in a domain-independent order."""
+
+    cells: np.ndarray  # cell indices, row-major in lattice coordinates
+    cell_ij: np.ndarray  # (ncell, 2) sum of the 3 vertex coords (= 3 x centroid), unique
+    vertices: np.ndarray  # vertex indices, row-major in lattice coordinates
+    vertex_ij: np.ndarray  # (nvert, 2) lattice coordinates (i, j) of ``vertices``
+    n: int  # vertex intervals per side of the parallelogram
+
+
+def canonical_order(tree: TriangleTree, dom: Domain | np.ndarray) -> CanonicalOrder:
+    """Order the cells and vertices of a parallelogram domain by lattice position.
+
+    ``dom`` is a :class:`Domain` or an array of the domain's cell indices (any
+    order). Only the cell topology of ``tree`` is used, so
+    ``TriangleTree(grid, max_level=0)`` is enough.
+
+    ICON numbers cells and vertices differently in every domain, so two domains
+    of the same shape list them in unrelated orders. Ordering both by their
+    position in the parallelogram makes the i-th cell (vertex) of one domain
+    correspond to the i-th cell (vertex) of the other, so a graph built for one
+    domain (e.g. a mesh coarsened along the bisection hierarchy) can be reused
+    for the other with the data in this order.
+
+    Lattice coordinates (i, j) count vertex intervals from the western acute
+    corner; axis i points to the obtuse corner with the smaller polar angle
+    (counter-clockwise from east) in the local tangent plane, axis j to the
+    other one. Orders of two domains correspond if they have the same
+    orientation, as the domains from :meth:`TriangleTree.parallelograms` with
+    an ``orientation`` do.
+
+    The coordinates come from walking the cell edges from the corner: bisection
+    on the sphere does not give straight lattice lines in any projection
+    (positions deviate by up to a few vertex spacings from an affine lattice),
+    but a single edge is one lattice step, which the local geometry determines.
+    """
+    cells = np.asarray(dom.cells() if isinstance(dom, Domain) else dom, dtype=np.int64)
+    voc = tree.levels[0]["corners"][cells]  # (ncell, 3) vertex indices
+    verts, local = np.unique(voc, return_inverse=True)
+    local = local.reshape(-1, 3)
+    lon, lat = np.deg2rad(tree.vlon[verts]), np.deg2rad(tree.vlat[verts])
+    xyz = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=1)
+    centre = xyz.mean(0)
+    centre /= np.linalg.norm(centre)
+    east = np.cross([0.0, 0.0, 1.0], centre)
+    east /= np.linalg.norm(east)
+    north = np.cross(centre, east)
+    p = np.stack([xyz @ east, xyz @ north], axis=1) / (xyz @ centre)[:, None]
+
+    # corners from the topology: an acute (60 deg) corner is in 1 cell, an obtuse
+    # (120 deg) corner in 2, other boundary vertices in 3, interior ones in 6
+    ncell = np.bincount(local.ravel(), minlength=len(verts))
+    acute, obtuse = np.flatnonzero(ncell == 1), np.flatnonzero(ncell == 2)
+    if len(acute) != 2 or len(obtuse) != 2:
+        raise ValueError(f"not a parallelogram: {len(acute)} acute and {len(obtuse)} obtuse corners")
+    origin = min(acute, key=lambda k: p[k, 0])
+    ends = sorted(obtuse, key=lambda k: np.arctan2(*(p[k] - p[origin])[::-1]))
+    # a parallelogram with n intervals per side has (n + 1)**2 vertices
+    n = int(round(np.sqrt(len(verts)))) - 1
+    if (n + 1) ** 2 != len(verts):
+        raise ValueError(f"{len(verts)} vertices is not a square number")
+    to_lattice = np.linalg.inv(np.stack([p[ends[0]] - p[origin], p[ends[1]] - p[origin]], axis=1)) * n
+    approx = (p - p[origin]) @ to_lattice.T
+
+    # breadth-first walk over the cell edges
+    edges = np.concatenate([local[:, [0, 1]], local[:, [1, 2]], local[:, [2, 0]]])
+    edges = np.unique(np.sort(edges, axis=1), axis=0)
+    step = np.round(approx[edges[:, 1]] - approx[edges[:, 0]]).astype(np.int64)
+    allowed = {(1, 0), (0, 1), (-1, 0), (0, -1), (1, -1), (-1, 1)}
+    bad = [tuple(s) for s in step.tolist() if tuple(s) not in allowed]
+    if bad:
+        raise ValueError(f"cell edges that are not one lattice step: {bad[:5]}")
+    nbrs = defaultdict(list)
+    for (u, v), s in zip(edges.tolist(), step.tolist()):
+        nbrs[u].append((v, s[0], s[1]))
+        nbrs[v].append((u, -s[0], -s[1]))
+    ij = np.full((len(verts), 2), -1, dtype=np.int64)
+    ij[origin] = 0
+    queue, head = [origin], 0
+    while head < len(queue):
+        u = queue[head]
+        head += 1
+        for v, di, dj in nbrs[u]:
+            if ij[v, 0] < 0:
+                ij[v] = ij[u] + (di, dj)
+                queue.append(v)
+    if head != len(verts) or ij.min() != 0 or ij.max() != n:
+        raise ValueError("lattice walk did not cover the domain")
+    # consistency: every edge is the step it was assigned
+    if not np.array_equal(ij[edges[:, 1]] - ij[edges[:, 0]], step):
+        raise ValueError("inconsistent lattice coordinates")
+
+    vorder = np.lexsort((ij[:, 0], ij[:, 1]))
+    cell_ij = ij[local].sum(axis=1)
+    corder = np.lexsort((cell_ij[:, 0], cell_ij[:, 1]))
+    if len(np.unique(cell_ij, axis=0)) != len(cells):
+        raise ValueError("cell lattice keys are not unique")
+    return CanonicalOrder(cells=cells[corder], cell_ij=cell_ij[corder], vertices=verts[vorder],
+                          vertex_ij=ij[vorder], n=n)
+
+
 def to_domains_py(domains: list[Domain], prefix: str = "domain") -> str:
     """Render domains in the format of ``data/domains.py``."""
     lines = ["domains = {"]

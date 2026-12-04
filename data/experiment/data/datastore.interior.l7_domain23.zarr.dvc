@@ -1,0 +1,6 @@
+outs:
+- md5: 38c844498381dd6853bb2b5cd527268f.dir
+  size: 19515256540
+  nfiles: 66686
+  hash: md5
+  path: datastore.interior.l7_domain23.zarr

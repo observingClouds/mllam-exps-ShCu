@@ -9,9 +9,16 @@ import tqdm
 import xarray as xr
 import yaml
 
+import importlib.util
 import sys
-sys.path.append("./data")
-from domains import domains
+
+
+def load_domains(path):
+    """`domains` dict of a domains file (data/domains.py, data/domains.level7.py, ...)"""
+    spec = importlib.util.spec_from_file_location("domains_file", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.domains
 
 
 ## Defining local projection
@@ -38,10 +45,30 @@ if __name__ == "__main__":
     parser.add_argument('--domains', nargs='*', default=[], help='Domain names to process')
     parser.add_argument('--boundary-input-variables', nargs='+', default=None)
     parser.add_argument('--interior-input-variables', nargs='+', default=None)
+    parser.add_argument(
+        '--cell-order', choices=['index', 'canonical'], default='index',
+        help="order of the interior cells in the datastores: 'index' (ICON cell index, "
+             "as listed in data/domains.py) or 'canonical' (row-major lattice position in "
+             "the parallelogram, see src/icon_domains.py:canonical_order; the same for all "
+             "domains of the same shape, so one graph fits all of them)")
+    parser.add_argument('--domains-file', default='data/domains.py',
+                        help="python file defining `domains` (e.g. data/domains.level7.py from "
+                             "the DVC stage find_domains)")
+    parser.add_argument('--name-prefix', default='',
+                        help="prefix of the output names, e.g. 'l7_' -> datastore.interior.l7_domain23.yaml "
+                             "(the domain names of different domain files overlap)")
+    parser.add_argument('--grid-topology', default='data/grid_topo.nc',
+                        help="ICON grid topology, needed for --cell-order canonical")
     args = parser.parse_args()
-    domains = {k: domains[k] for k in args.domains}
+    all_domains = load_domains(args.domains_file)
+    domains = {args.name_prefix + k: all_domains[k] for k in args.domains}
 
     ds = xr.open_zarr("/home/has/data/sources/icon/ICON312_v1.0.0.zarr", consolidated=True)
+
+    if args.cell_order == 'canonical':
+        sys.path.append("./src")
+        from icon_domains import TriangleTree, canonical_order
+        tree = TriangleTree(xr.open_dataset(args.grid_topology), max_level=0)
 
     boundary_input_variables = args.boundary_input_variables
     interior_input_variables = args.interior_input_variables
@@ -59,10 +86,17 @@ if __name__ == "__main__":
     # %%
     ## Create new datastores for each domain
     for domain_name, domain in tqdm.tqdm(domains.items(), desc="Creating datastores for domain"):
-        cells = np.hstack([np.arange(s.start, s.stop) for s in domain["cells"]]).tolist()
-        lats = np.rad2deg(ds.isel(cell=cells)['clat'])
-        lons = np.rad2deg(ds.isel(cell=cells)['clon'])
+        listed_cells = np.hstack([np.arange(s.start, s.stop) for s in domain["cells"]]).tolist()
+        # projection from the cells as listed in data/domains.py, so it does not
+        # depend on --cell-order (another summation order changes the last digit,
+        # and with it the boundary datastore configs)
+        lats = np.rad2deg(ds.isel(cell=listed_cells)['clat'])
+        lons = np.rad2deg(ds.isel(cell=listed_cells)['clon'])
         projection = set_projection(lats, lons)
+        if args.cell_order == 'canonical':
+            cells = canonical_order(tree, np.array(listed_cells)).cells.tolist()
+        else:
+            cells = listed_cells
         print(f"Number of cells: {len(cells)}")
         datastore_domain = datastore.copy()
         datastore_domain['inputs']['icon_merged']['coord_ranges']['cell'] = None

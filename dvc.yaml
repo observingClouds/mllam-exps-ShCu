@@ -52,6 +52,9 @@ stages:
     cmd: uv run python src/create_datastores.py ${mllam-data-prep}
     deps:
     - src/create_datastores.py
+    - src/icon_domains.py
+    - data/domains.py
+    - data/grid_topo.nc
     - data/template/datastore.interior.yaml
     - data/template/datastore.boundary.yaml
     - data/template/config.yaml
