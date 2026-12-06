@@ -60,7 +60,6 @@ mllam-data-prep:
   - tqc_dia
   - t_2m
   - lhfl_s
-  - shfl_s
   - rain_gsp_rate
   - pres_sfc
   - t_seasfc
@@ -73,7 +72,6 @@ mllam-data-prep:
   - tqc_dia
   - t_2m
   - lhfl_s
-  - shfl_s
   - rain_gsp_rate
   - pres_sfc
   - sob_t

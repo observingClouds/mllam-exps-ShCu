@@ -1,6 +1,6 @@
 outs:
-- md5: 2fdadd067924ee8fafee733314209a58.dir
-  size: 8244762238
-  nfiles: 83315
+- md5: 1a0a7475c66f7e7747356b0082b82581.dir
+  size: 7650983511
+  nfiles: 77765
   hash: md5
   path: datastore.boundary.l7_domain23.zarr

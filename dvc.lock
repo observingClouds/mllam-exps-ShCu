@@ -155,9 +155,9 @@ stages:
   create_domain_specific_datastores:
     cmd: uv run python src/create_datastores.py --cell-order canonical --domains
       domain01 domain02 domain03 domain04 --boundary-input-variables u_10m v_10m
-      qv_2m tqc_dia t_2m lhfl_s shfl_s rain_gsp_rate pres_sfc t_seasfc sob_t 
-      thb_t --interior-input-variables u_10m v_10m qv_2m tqc_dia t_2m lhfl_s 
-      shfl_s rain_gsp_rate pres_sfc sob_t thb_t
+      qv_2m tqc_dia t_2m lhfl_s rain_gsp_rate pres_sfc t_seasfc sob_t thb_t 
+      --interior-input-variables u_10m v_10m qv_2m tqc_dia t_2m lhfl_s 
+      rain_gsp_rate pres_sfc sob_t thb_t
     deps:
     - path: data/domains.py
       hash: md5
@@ -203,7 +203,6 @@ stages:
           - tqc_dia
           - t_2m
           - lhfl_s
-          - shfl_s
           - rain_gsp_rate
           - pres_sfc
           - t_seasfc
@@ -216,7 +215,6 @@ stages:
           - tqc_dia
           - t_2m
           - lhfl_s
-          - shfl_s
           - rain_gsp_rate
           - pres_sfc
           - sob_t
@@ -224,8 +222,8 @@ stages:
     outs:
     - path: data/experiment/config
       hash: md5
-      md5: 34b8cf8950855a0c5a09c01cf836e114.dir
-      size: 36468239
+      md5: ab06be5ed747127548664c899fcd108b.dir
+      size: 36468109
       nfiles: 15
   create_interior_datastore_zarrs@domain01:
     cmd: export DVC_WORKING_DIR=$(pwd); uv run --reinstall-package 
