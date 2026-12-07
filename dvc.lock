@@ -153,12 +153,23 @@ stages:
       size: 334935821
       nfiles: 99
   create_domain_specific_datastores:
-    cmd: uv run python src/create_datastores.py --cell-order canonical --domains
+    cmd:
+    - uv run python src/create_datastores.py --cell-order canonical --domains 
       domain01 domain02 domain03 domain04 --boundary-input-variables u_10m v_10m
       qv_2m tqc_dia t_2m lhfl_s rain_gsp_rate pres_sfc t_seasfc sob_t thb_t 
       --interior-input-variables u_10m v_10m qv_2m tqc_dia t_2m lhfl_s 
       rain_gsp_rate pres_sfc sob_t thb_t
+    - uv run python src/create_datastores.py --domains-file 
+      data/domains.level7.py --name-prefix l7_ --cell-order canonical 
+      --boundary-cells explicit --stats-domain l7_domain23 --domains domain23 
+      domain50 --boundary-input-variables u_10m v_10m qv_2m tqc_dia t_2m lhfl_s 
+      rain_gsp_rate pres_sfc t_seasfc sob_t thb_t --interior-input-variables 
+      u_10m v_10m qv_2m tqc_dia t_2m lhfl_s rain_gsp_rate pres_sfc sob_t thb_t
     deps:
+    - path: data/domains.level7.py
+      hash: md5
+      md5: 826cb297266d78078ed0942d7580244f
+      size: 14415
     - path: data/domains.py
       hash: md5
       md5: 07ba0670a7adfb61a346c618164f6bc0
@@ -179,24 +190,30 @@ stages:
       hash: md5
       md5: 65d0bfb533c2046ff0f10292bea80f77
       size: 2939
+    - path: src/band_config.py
+      hash: md5
+      md5: fc1b3f095d14543e369a252ce9180654
+      size: 6423
     - path: src/create_datastores.py
       hash: md5
-      md5: 453e4ceaa5d0d3b77366945a9a213c58
-      size: 6208
+      md5: 7ba237d82354c689911e0c1bbebcbfa5
+      size: 7420
     - path: src/icon_domains.py
       hash: md5
       md5: aae12bbb26aa2a5663fcdc5196bbefff
       size: 19156
     params:
       params.yaml:
-        mllam-data-prep:
+        l7-datastores:
+          domains-file: data/domains.level7.py
+          name-prefix: l7_
           cell-order: canonical
+          boundary-cells: explicit
+          stats-domain: l7_domain23
           domains:
-          - domain01
-          - domain02
-          - domain03
-          - domain04
-          boundary-input-variables:
+          - domain23
+          - domain50
+          boundary-input-variables: &id001
           - u_10m
           - v_10m
           - qv_2m
@@ -208,7 +225,7 @@ stages:
           - t_seasfc
           - sob_t
           - thb_t
-          interior-input-variables:
+          interior-input-variables: &id002
           - u_10m
           - v_10m
           - qv_2m
@@ -219,12 +236,21 @@ stages:
           - pres_sfc
           - sob_t
           - thb_t
+        mllam-data-prep:
+          cell-order: canonical
+          domains:
+          - domain01
+          - domain02
+          - domain03
+          - domain04
+          boundary-input-variables: *id001
+          interior-input-variables: *id002
     outs:
     - path: data/experiment/config
       hash: md5
-      md5: 12f4c6bf42dc177a641fe7c9debbe66d.dir
-      size: 39340801
-      nfiles: 19
+      md5: 690ec8d5d5b77a7d7f562cdb249fbf01.dir
+      size: 40233076
+      nfiles: 18
   create_interior_datastore_zarrs@domain01:
     cmd: export DVC_WORKING_DIR=$(pwd); uv run --reinstall-package 
       mllam-data-prep mllam_data_prep 
@@ -578,3 +604,211 @@ stages:
       hash: md5
       md5: 3baaca6365db8b55514f3e1a1707540c
       size: 458198
+  create_l7_interior_datastore_zarrs@domain23:
+    cmd: export DVC_WORKING_DIR=$(pwd); uv run mllam_data_prep 
+      data/experiment/config/datastore.interior.l7_domain23.yaml --output 
+      data/experiment/data/datastore.interior.l7_domain23.zarr && uv run python 
+      src/nancheck.py data/experiment/data/datastore.interior.l7_domain23.zarr |
+      grep -q "OK nan="
+    deps:
+    - path: data/experiment/config/datastore.interior.l7_domain23.yaml
+      hash: md5
+      md5: 70460473518ce4900ed6c3312912d743
+      size: 2100162
+    - path: data/semaphore.lsm.created
+      hash: md5
+      md5: d41d8cd98f00b204e9800998ecf8427e
+      size: 0
+    outs:
+    - path: data/experiment/data/datastore.interior.l7_domain23.zarr
+      hash: md5
+      md5: 1d0f71472c0b1df02e4702e935eb39c9.dir
+      size: 18126627515
+      nfiles: 61136
+  create_l7_interior_datastore_zarrs@domain50:
+    cmd: export DVC_WORKING_DIR=$(pwd); uv run mllam_data_prep 
+      data/experiment/config/datastore.interior.l7_domain50.yaml --output 
+      data/experiment/data/datastore.interior.l7_domain50.zarr && uv run python 
+      src/nancheck.py data/experiment/data/datastore.interior.l7_domain50.zarr |
+      grep -q "OK nan="
+    deps:
+    - path: data/experiment/config/datastore.interior.l7_domain50.yaml
+      hash: md5
+      md5: d1eceb0da704f066c559a474c87da7de
+      size: 2116547
+    - path: data/semaphore.lsm.created
+      hash: md5
+      md5: d41d8cd98f00b204e9800998ecf8427e
+      size: 0
+    outs:
+    - path: data/experiment/data/datastore.interior.l7_domain50.zarr
+      hash: md5
+      md5: 3b3794c8eba74c2554faa528a545c1aa.dir
+      size: 18441955825
+      nfiles: 61136
+  create_l7_boundary_datastore_zarrs@domain23:
+    cmd: export DVC_WORKING_DIR=$(pwd); uv run mllam_data_prep 
+      data/experiment/config/datastore.boundary.l7_domain23.yaml --output 
+      data/experiment/data/datastore.boundary.l7_domain23.zarr 
+      --dask-distributed-local-core-fraction 0.5 && uv run python 
+      src/band_config.py copy_stats data/experiment/boundary_stats.l7.nc 
+      data/experiment/data/datastore.boundary.l7_domain23.zarr && uv run python 
+      src/nancheck.py data/experiment/data/datastore.boundary.l7_domain23.zarr |
+      grep -q "OK nan="
+    deps:
+    - path: data/experiment/boundary_stats.l7.nc
+      hash: md5
+      md5: f0c46ef5e889e9e06e1ad152f6a8237b
+      size: 21067
+    - path: data/experiment/config/datastore.boundary.l7_domain23.yaml
+      hash: md5
+      md5: 286e5d0d6219330340506536044b859f
+      size: 897378
+    - path: data/semaphore.lsm.created
+      hash: md5
+      md5: d41d8cd98f00b204e9800998ecf8427e
+      size: 0
+    - path: src/band_config.py
+      hash: md5
+      md5: fc1b3f095d14543e369a252ce9180654
+      size: 6423
+    outs:
+    - path: data/experiment/data/datastore.boundary.l7_domain23.zarr
+      hash: md5
+      md5: 1a0a7475c66f7e7747356b0082b82581.dir
+      size: 7650983511
+      nfiles: 77765
+  create_l7_boundary_datastore_zarrs@domain50:
+    cmd: export DVC_WORKING_DIR=$(pwd); uv run mllam_data_prep 
+      data/experiment/config/datastore.boundary.l7_domain50.yaml --output 
+      data/experiment/data/datastore.boundary.l7_domain50.zarr 
+      --dask-distributed-local-core-fraction 0.5 && uv run python 
+      src/band_config.py copy_stats data/experiment/boundary_stats.l7.nc 
+      data/experiment/data/datastore.boundary.l7_domain50.zarr && uv run python 
+      src/nancheck.py data/experiment/data/datastore.boundary.l7_domain50.zarr |
+      grep -q "OK nan="
+    deps:
+    - path: data/experiment/boundary_stats.l7.nc
+      hash: md5
+      md5: f0c46ef5e889e9e06e1ad152f6a8237b
+      size: 21067
+    - path: data/experiment/config/datastore.boundary.l7_domain50.yaml
+      hash: md5
+      md5: 81e39f243feab70740c70078e7023f71
+      size: 753129
+    - path: data/semaphore.lsm.created
+      hash: md5
+      md5: d41d8cd98f00b204e9800998ecf8427e
+      size: 0
+    - path: src/band_config.py
+      hash: md5
+      md5: fc1b3f095d14543e369a252ce9180654
+      size: 6423
+    outs:
+    - path: data/experiment/data/datastore.boundary.l7_domain50.zarr
+      hash: md5
+      md5: 6704294993db791127e75418bfcc60fd.dir
+      size: 6470621958
+      nfiles: 77765
+  create_l7_graphs@domain23:
+    cmd: uv run python src/build_icon_graph.py --config_path 
+      data/experiment/config/config.l7_domain23.yaml --domains-file 
+      data/domains.level7.py --domain domain23 --tree-levels 1 2 3 --g2m_radius 
+      0.8 --g2m_radius_boundary 0.8 --two_dim_features 
+      --extend-mesh-over-boundary --graph_name 
+      icon_tree123ext_l7_domain23_hierarchical --save_dir data/graph
+    deps:
+    - path: data/domains.level7.py
+      hash: md5
+      md5: 826cb297266d78078ed0942d7580244f
+      size: 14415
+    - path: data/experiment/data/datastore.boundary.l7_domain23.zarr
+      hash: md5
+      md5: 1a0a7475c66f7e7747356b0082b82581.dir
+      size: 7650983511
+      nfiles: 77765
+    - path: data/experiment/data/datastore.interior.l7_domain23.zarr
+      hash: md5
+      md5: 1d0f71472c0b1df02e4702e935eb39c9.dir
+      size: 18126627515
+      nfiles: 61136
+    - path: data/grid_topo.nc
+      hash: md5
+      md5: d7f32582dcb19e2f05b03561f043cb64
+      size: 518949509
+    - path: src/build_icon_graph.py
+      hash: md5
+      md5: 4ff5ecbb016f944215f29a414754298c
+      size: 16252
+    - path: src/icon_domains.py
+      hash: md5
+      md5: aae12bbb26aa2a5663fcdc5196bbefff
+      size: 19156
+    params:
+      params.yaml:
+        l7-graph:
+          tree-levels:
+          - 1
+          - 2
+          - 3
+          g2m_radius: 0.8
+          g2m_radius_boundary: 0.8
+          two_dim_features: true
+          extend-mesh-over-boundary: true
+    outs:
+    - path: data/graph/icon_tree123ext_l7_domain23_hierarchical
+      hash: md5
+      md5: af374505077bde072372458efc986ff2.dir
+      size: 36929859
+      nfiles: 13
+  create_l7_graphs@domain50:
+    cmd: uv run python src/build_icon_graph.py --config_path 
+      data/experiment/config/config.l7_domain50.yaml --domains-file 
+      data/domains.level7.py --domain domain50 --tree-levels 1 2 3 --g2m_radius 
+      0.8 --g2m_radius_boundary 0.8 --two_dim_features 
+      --extend-mesh-over-boundary --graph_name 
+      icon_tree123ext_l7_domain50_hierarchical --save_dir data/graph
+    deps:
+    - path: data/domains.level7.py
+      hash: md5
+      md5: 826cb297266d78078ed0942d7580244f
+      size: 14415
+    - path: data/experiment/data/datastore.boundary.l7_domain50.zarr
+      hash: md5
+      md5: 6704294993db791127e75418bfcc60fd.dir
+      size: 6470621958
+      nfiles: 77765
+    - path: data/experiment/data/datastore.interior.l7_domain50.zarr
+      hash: md5
+      md5: 3b3794c8eba74c2554faa528a545c1aa.dir
+      size: 18441955825
+      nfiles: 61136
+    - path: data/grid_topo.nc
+      hash: md5
+      md5: d7f32582dcb19e2f05b03561f043cb64
+      size: 518949509
+    - path: src/build_icon_graph.py
+      hash: md5
+      md5: 4ff5ecbb016f944215f29a414754298c
+      size: 16252
+    - path: src/icon_domains.py
+      hash: md5
+      md5: aae12bbb26aa2a5663fcdc5196bbefff
+      size: 19156
+    params:
+      params.yaml:
+        l7-graph:
+          tree-levels:
+          - 1
+          - 2
+          - 3
+          g2m_radius: 0.8
+          g2m_radius_boundary: 0.8
+          two_dim_features: true
+          extend-mesh-over-boundary: true
+    outs:
+    - path: data/graph/icon_tree123ext_l7_domain50_hierarchical
+      hash: md5
+      md5: fe4f9b3353b708b8a0964eeedbaa0cdc.dir
+      size: 35665475
+      nfiles: 13

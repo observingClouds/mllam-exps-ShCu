@@ -12,6 +12,9 @@ import yaml
 import importlib.util
 import sys
 
+sys.path.append("./src")
+import band_config  # noqa: E402
+
 
 def load_domains(path):
     """`domains` dict of a domains file (data/domains.py, data/domains.level7.py, ...)"""
@@ -59,6 +62,16 @@ if __name__ == "__main__":
                              "(the domain names of different domain files overlap)")
     parser.add_argument('--grid-topology', default='data/grid_topo.nc',
                         help="ICON grid topology, needed for --cell-order canonical")
+    parser.add_argument(
+        '--boundary-cells', choices=['cropping', 'explicit'], default='cropping',
+        help="boundary configs with mllam-data-prep's domain_cropping (computes everything on "
+             "the full grid before cropping, mllam/mllam-data-prep#135) or with an explicit list "
+             "of the same band cells and without statistics (src/band_config.py; copy the "
+             "statistics into the built datastore with `band_config.py copy_stats`)")
+    parser.add_argument(
+        '--stats-domain', default=None,
+        help="domain (with prefix) whose interior statistics all domains are standardized with "
+             "(neural-lam datastore.overload_stats_path); needed to train on several domains")
     args = parser.parse_args()
     all_domains = load_domains(args.domains_file)
     domains = {args.name_prefix + k: all_domains[k] for k in args.domains}
@@ -118,9 +131,14 @@ if __name__ == "__main__":
             datastore_boundary_domain['extra'] = {'projection': projection}
             datastore_boundary_domain["output"]["domain_cropping"]['interior_dataset_config_path'] = f"/home/has/repos/mllam-exps-ShCu/data/experiment/config/datastore.interior.{domain_name}.yaml"
             yaml.dump(datastore_boundary_domain, f)
+        if args.boundary_cells == 'explicit':
+            fp_boundary = f"./data/experiment/config/datastore.boundary.{domain_name}.yaml"
+            band_config.make_config(fp_boundary, fp_boundary)
         
         with open(f"./data/experiment/config/config.{domain_name}.yaml", "w") as f:
             config_domain = config.copy()
             config_domain['datastore']['config_path'] = f"/home/has/repos/mllam-exps-ShCu/data/experiment/config/datastore.interior.{domain_name}.yaml"
             config_domain['datastore_boundary']['config_path'] = f"/home/has/repos/mllam-exps-ShCu/data/experiment/config/datastore.boundary.{domain_name}.yaml"
+            if args.stats_domain is not None:
+                config_domain['datastore']['overload_stats_path'] = f"/home/has/repos/mllam-exps-ShCu/data/experiment/config/datastore.interior.{args.stats_domain}.yaml"
             yaml.dump(config_domain, f)

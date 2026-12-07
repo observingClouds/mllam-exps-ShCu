@@ -49,17 +49,24 @@ stages:
       - figures/domains.level${item}.png:
           cache: false
   create_domain_specific_datastores:
-    cmd: uv run python src/create_datastores.py ${mllam-data-prep}
+    # level-8 domains (data/domains.py) and level-7 domains (l7_*, explicit band
+    # cells, computed from the coordinates: a few minutes per domain)
+    cmd:
+    - uv run python src/create_datastores.py ${mllam-data-prep}
+    - uv run python src/create_datastores.py ${l7-datastores}
     deps:
     - src/create_datastores.py
+    - src/band_config.py
     - src/icon_domains.py
     - data/domains.py
+    - data/domains.level7.py
     - data/grid_topo.nc
     - data/template/datastore.interior.yaml
     - data/template/datastore.boundary.yaml
     - data/template/config.yaml
     params:
     - mllam-data-prep
+    - l7-datastores
     outs:
     - data/experiment/config
   create_interior_datastore_zarrs:
@@ -80,6 +87,45 @@ stages:
       - data/experiment/config/datastore.boundary.${item}.yaml
       outs:
       - data/experiment/data/datastore.boundary.${item}.zarr
+  create_l7_interior_datastore_zarrs:
+    foreach: ${l7-datastores.domains}
+    do:
+      cmd: export DVC_WORKING_DIR=$(pwd); uv run mllam_data_prep data/experiment/config/datastore.interior.l7_${item}.yaml --output data/experiment/data/datastore.interior.l7_${item}.zarr && uv run python src/nancheck.py data/experiment/data/datastore.interior.l7_${item}.zarr | grep -q "OK nan="
+      deps:
+      - data/semaphore.lsm.created
+      - data/experiment/config/datastore.interior.l7_${item}.yaml
+      outs:
+      - data/experiment/data/datastore.interior.l7_${item}.zarr
+  create_l7_boundary_datastore_zarrs:
+    # explicit band cells, no statistics computed by mllam-data-prep; the
+    # (domain-independent, full-grid) statistics are copied from
+    # data/experiment/boundary_stats.l7.nc (extracted with `src/band_config.py
+    # extract_stats` from the domain_cropping build of l7_domain23)
+    foreach: ${l7-datastores.domains}
+    do:
+      cmd: export DVC_WORKING_DIR=$(pwd); uv run mllam_data_prep data/experiment/config/datastore.boundary.l7_${item}.yaml --output data/experiment/data/datastore.boundary.l7_${item}.zarr --dask-distributed-local-core-fraction 0.5 && uv run python src/band_config.py copy_stats data/experiment/boundary_stats.l7.nc data/experiment/data/datastore.boundary.l7_${item}.zarr && uv run python src/nancheck.py data/experiment/data/datastore.boundary.l7_${item}.zarr | grep -q "OK nan="
+      deps:
+      - data/semaphore.lsm.created
+      - data/experiment/config/datastore.boundary.l7_${item}.yaml
+      - data/experiment/boundary_stats.l7.nc
+      - src/band_config.py
+      outs:
+      - data/experiment/data/datastore.boundary.l7_${item}.zarr
+  create_l7_graphs:
+    foreach: ${l7-datastores.domains}
+    do:
+      cmd: uv run python src/build_icon_graph.py --config_path data/experiment/config/config.l7_${item}.yaml --domains-file data/domains.level7.py --domain ${item} ${l7-graph} --graph_name icon_tree123ext_l7_${item}_hierarchical --save_dir data/graph
+      deps:
+      - src/build_icon_graph.py
+      - src/icon_domains.py
+      - data/grid_topo.nc
+      - data/domains.level7.py
+      - data/experiment/data/datastore.interior.l7_${item}.zarr
+      - data/experiment/data/datastore.boundary.l7_${item}.zarr
+      params:
+      - l7-graph
+      outs:
+      - data/graph/icon_tree123ext_l7_${item}_hierarchical
   create_graph:
     foreach: ${mllam-data-prep.domains}
     do:
@@ -110,7 +156,7 @@ stages:
       - index.boundary.${item}.json
   train:
     cmd:
-      - export DVC_WORKING_DIR=$(pwd); uv run python -m neural_lam.train_model --logger_run_name train-hidden_200_full_set --config_paths $(python -c "import yaml; d=yaml.safe_load(open('params.yaml'))['train-domains']; print(','.join([f'./data/experiment/config/config.{k}.yaml' for k in d]))") --logger ${logger} --logger-project ${logger-project} ${baseline-defaults} --graph_names $(python -c "import yaml; d=yaml.safe_load(open('params.yaml'))['train-domains']; print(','.join([f'triangular2D_split{yaml.safe_load(open('params.yaml'))['graph-defaults']['splits']}_{k}_hierarchical' for k in d]))") --graph_dir data/graph
+      - export DVC_WORKING_DIR=$(pwd); uv run python -m neural_lam.train_model --logger_run_name train-hidden_200_full_set --config_paths $(python -c "import yaml; d=yaml.safe_load(open('params.yaml'))['train-domains']; print(' '.join([f'./data/experiment/config/config.{k}.yaml' for k in d]))") --logger ${logger} --logger-project ${logger-project} ${baseline-defaults} --graph_names $(python -c "import yaml; d=yaml.safe_load(open('params.yaml'))['train-domains']; print(' '.join([f'triangular2D_split{yaml.safe_load(open('params.yaml'))['graph-defaults']['splits']}_{k}_hierarchical' for k in d]))") --graph_dir data/graph
     deps:
     - version.mllam.txt
     - data/graph/

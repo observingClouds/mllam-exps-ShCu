@@ -53,7 +53,7 @@ mllam-data-prep:
   - domain02
   - domain03
   - domain04
-  boundary-input-variables:
+  boundary-input-variables: &boundary-input-variables
   - u_10m
   - v_10m
   - qv_2m
@@ -65,7 +65,7 @@ mllam-data-prep:
   - t_seasfc
   - sob_t
   - thb_t
-  interior-input-variables:
+  interior-input-variables: &interior-input-variables
   - u_10m
   - v_10m
   - qv_2m
@@ -76,6 +76,42 @@ mllam-data-prep:
   - pres_sfc
   - sob_t
   - thb_t
+# level-7 domains (data/domains.level7.py from the stage find_domains), named
+# l7_<domain>. Unpacked as arguments of src/create_datastores.py: the boundary
+# configs list the band cells explicitly (src/band_config.py) and all domains
+# are standardized with the statistics of stats-domain (neural-lam
+# datastore.overload_stats_path), so that they can be trained together.
+l7-datastores:
+  domains-file: data/domains.level7.py
+  name-prefix: l7_
+  cell-order: canonical
+  boundary-cells: explicit
+  stats-domain: l7_domain23
+  # domains for which datastores and graphs are built
+  domains:
+  - domain23
+  - domain50
+  boundary-input-variables: *boundary-input-variables
+  interior-input-variables: *interior-input-variables
+
+# graphs of the level-7 domains (src/build_icon_graph.py), named
+# icon_tree123ext_l7_<domain>_hierarchical
+l7-graph:
+  tree-levels:
+  - 1
+  - 2
+  - 3
+  g2m_radius: 0.8
+  g2m_radius_boundary: 0.8
+  two_dim_features: true
+  extend-mesh-over-boundary: true
+
+# level-7 domains trained together (machines/train.l7.sh), a subset of
+# l7-datastores.domains
+l7-train-domains:
+- domain23
+- domain50
+
 baseline-defaults: &baseline-defaults
                                        # defaults across training and evaluation stage, which get passed to python -m neural_lam.train_model
   num_workers: 4
