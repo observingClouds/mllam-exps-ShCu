@@ -222,9 +222,9 @@ stages:
     outs:
     - path: data/experiment/config
       hash: md5
-      md5: ab06be5ed747127548664c899fcd108b.dir
-      size: 36468109
-      nfiles: 15
+      md5: 12f4c6bf42dc177a641fe7c9debbe66d.dir
+      size: 39340801
+      nfiles: 19
   create_interior_datastore_zarrs@domain01:
     cmd: export DVC_WORKING_DIR=$(pwd); uv run --reinstall-package 
       mllam-data-prep mllam_data_prep 

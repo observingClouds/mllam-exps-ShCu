@@ -1,0 +1,6 @@
+outs:
+- md5: 6704294993db791127e75418bfcc60fd.dir
+  size: 6470621958
+  nfiles: 77765
+  hash: md5
+  path: datastore.boundary.l7_domain50.zarr
