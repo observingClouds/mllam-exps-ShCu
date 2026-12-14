@@ -19,6 +19,23 @@ The output has the same files and layout as neural_lam.build_triangular_graph
 - m2g: each interior cell receives the three corners of the finest-level
   triangle it lies in (its ancestor in the tree, so no point-in-triangle search).
 
+Options for longer-range mesh edges (docs/l7d23_next_experiments.md, phase 2):
+
+- --dilate LEVEL:S1,S2,...: on mesh level LEVEL (0 = finest), add same-level edges
+  to the nodes S1, S2, ... lattice steps away in each of the 6 lattice directions.
+  They are found by walking along the level's own edges (ICON bisection does not give
+  straight lattice lines on the sphere, so a geometric target would miss nodes); a walk
+  that leaves the mesh adds no edge.
+- --flat-multimesh: save a single-level graph (for graph_lam): the nodes of the finest
+  level with the same-level edges of all levels, as in GraphCast's multimesh (the
+  vertices of a coarser tree level are a subset of those of the finer ones). Coarse
+  edges with an end outside the finest level (rim of the boundary extension) are
+  dropped. No up/down edges are saved.
+
+Note that neural-lam scales all edge features by the longest m2m edge, so longer
+edges also change the scaling of the g2m and m2g features: train such graphs from
+scratch rather than fine-tune a model trained on another graph.
+
 The interior datastore must hold the domain's cells in canonical order
 (create_datastores.py --cell-order canonical); this is checked.
 
@@ -63,6 +80,73 @@ def bidirectional(und):
     return ei[:, order]
 
 
+def sort_edges(*edge_indices):
+    """Union of (2, E) edge indices, without duplicates, sorted by (receiver, sender)."""
+    ei = np.unique(np.concatenate(edge_indices, axis=1), axis=1)
+    return ei[:, np.lexsort((ei[0], ei[1]))]
+
+
+def tangent_plane(xyz):
+    """Gnomonic (east, north) coordinates around the mean position, as canonical_order."""
+    centre = xyz.mean(0)
+    centre /= np.linalg.norm(centre)
+    east = np.cross([0.0, 0.0, 1.0], centre)
+    east /= np.linalg.norm(east)
+    north = np.cross(centre, east)
+    return np.stack([xyz @ east, xyz @ north], axis=1) / (xyz @ centre)[:, None]
+
+
+def dilated_edges(xyz, und, steps, tol_deg=20.0):
+    """
+    Edges to the nodes `steps` lattice steps away in each of the 6 lattice directions.
+
+    xyz: (n, 3) node positions on the unit sphere; und: (E, 2) undirected edges of the
+    level's triangles. Each edge is assigned to the lattice direction (multiple of 60
+    deg from the common lattice orientation) that it is closest to; the walk in
+    direction k follows those edges. Returns a (2, E') edge index, sender = the node
+    `s` steps away, receiver = the starting node, for every direction and s in steps.
+    """
+    p = tangent_plane(xyz)
+    snd = np.concatenate([und[:, 0], und[:, 1]])
+    rcv = np.concatenate([und[:, 1], und[:, 0]])
+    v = p[rcv] - p[snd]
+    ang = np.arctan2(v[:, 1], v[:, 0])
+    theta0 = np.angle(np.mean(np.exp(6j * ang))) / 6  # lattice orientation mod 60 deg
+    k = np.round((ang - theta0) / (np.pi / 3)).astype(np.int64)
+    dev = np.abs(np.angle(np.exp(1j * (ang - theta0 - k * np.pi / 3))))
+    k %= 6
+    ok = dev < np.deg2rad(tol_deg)
+    if not ok.all():
+        print(f"  dilate: {(~ok).sum()} of {len(ok)} edges are more than {tol_deg} deg off "
+              "the lattice directions and are not walked along")
+    n = len(xyz)
+    nbr = np.full((n + 1, 6), n, np.int64)  # row n: "outside the mesh", maps to itself
+    count = np.zeros((n, 6), np.int64)
+    np.add.at(count, (snd[ok], k[ok]), 1)
+    assert count.max() <= 1, "two edges of one node in the same lattice direction"
+    nbr[snd[ok], k[ok]] = rcv[ok]
+    nodes = np.arange(n)
+    out = []
+    for kk in range(6):
+        cur = nodes.copy()
+        for step in range(1, max(steps) + 1):
+            cur = nbr[cur, kk]
+            if step in steps:
+                inside = cur < n
+                out.append(np.stack([cur[inside], nodes[inside]]))
+    return np.concatenate(out, axis=1)
+
+
+def parse_dilate(specs):
+    """['1:2,4,6', '2:2,3'] -> {1: [2, 4, 6], 2: [2, 3]}"""
+    out = {}
+    for spec in specs or []:
+        level, steps = spec.split(":")
+        out[int(level)] = sorted({int(s) for s in steps.split(",")})
+        assert min(out[int(level)]) >= 2, f"--dilate {spec}: steps must be >= 2 (1 is the mesh itself)"
+    return out
+
+
 def mesh_features(edge_index, lat_lon, datastore, two_dim_features):
     """node features, edge features as gcreate.create_mesh_graph_features"""
     if two_dim_features:
@@ -96,11 +180,22 @@ def main(input_args=None):
                          "that contains a boundary cell), so that the boundary forcing reaches "
                          "the mesh through g2m; mesh nodes of the domain come first, in "
                          "canonical order, followed by the extension")
+    ap.add_argument("--dilate", nargs="+", metavar="LEVEL:S1,S2,...",
+                    help="add same-level edges to the nodes S1, S2, ... lattice steps away in "
+                         "the 6 lattice directions on mesh level LEVEL (0 = finest), "
+                         "e.g. --dilate 1:2,4,6 2:2,3")
+    ap.add_argument("--flat-multimesh", action="store_true",
+                    help="save a single-level multimesh for graph_lam: finest-level nodes with "
+                         "the same-level edges of all levels")
     ap.add_argument("--graph_name", required=True)
     ap.add_argument("--save_dir", default="data/graph")
     args = ap.parse_args(input_args)
     levels = list(args.tree_levels)
     assert levels == sorted(levels) and len(set(levels)) == len(levels), "tree levels: finest first"
+    dilate = parse_dilate(args.dilate)
+    assert all(0 <= lv < len(levels) for lv in dilate), f"--dilate levels must be in 0..{len(levels) - 1}"
+    if args.flat_multimesh:
+        assert len(levels) > 1, "--flat-multimesh needs more than one tree level"
 
     t0 = time.perf_counter()
     _, datastore, datastore_boundary = load_config_and_datastores(config_path=args.config_path)
@@ -187,12 +282,35 @@ def main(input_args=None):
         print(f"mesh level {len(meshes) - 1} = tree level {k}: {len(tris)} triangles "
               f"({len(dom_tris)} in the domain), {len(ids)} nodes ({in_dom.sum()} in the domain)")
 
-    # --- m2m per level ---
+    # --- m2m per level (+ dilated edges), optionally merged into one multimesh ---
+    for li, m in enumerate(meshes):
+        m["und"] = undirected_edges(m["faces"])
+        m["ei"] = bidirectional(m["und"])
+        if li in dilate:
+            extra = dilated_edges(m["mesh"].vertices, m["und"], dilate[li])
+            n_before = m["ei"].shape[1]
+            m["ei"] = sort_edges(m["ei"], extra)
+            print(f"mesh level {li}: dilated by {dilate[li]} lattice steps, m2m edges "
+                  f"{n_before} -> {m['ei'].shape[1]}")
+    if args.flat_multimesh:
+        fine = meshes[0]
+        merged = [fine["ei"]]
+        for li, m in enumerate(meshes[1:], start=1):
+            mapped = fine["local"][m["ids"]][m["ei"]]  # coarse local -> finest local index
+            keep = (mapped >= 0).all(axis=0)
+            assert (fine["ids"][mapped[:, keep]] == m["ids"][m["ei"][:, keep]]).all()
+            print(f"multimesh: level {li} adds {keep.sum()} edges "
+                  f"({(~keep).sum()} dropped: end outside the finest level)")
+            merged.append(mapped[:, keep])
+        fine["ei"] = sort_edges(*merged)
+        print(f"multimesh: {len(fine['ids'])} nodes, {fine['ei'].shape[1]} m2m edges")
+        out_meshes = [fine]
+    else:
+        out_meshes = meshes
+
     m2m_ei, m2m_nf, m2m_ef, mesh_ll = [], [], [], []
-    for m in meshes:
-        und = undirected_edges(m["faces"])
-        m["und"] = und
-        ei = bidirectional(und)
+    for m in out_meshes:
+        ei = m["ei"]
         ll = gutils.node_cart_to_lat_lon(m["mesh"].vertices)
         nf, ef = mesh_features(ei, ll, datastore, args.two_dim_features)
         m2m_ei.append(torch.tensor(ei, dtype=torch.long))
@@ -205,7 +323,7 @@ def main(input_args=None):
 
     # --- up/down between consecutive levels (topological) ---
     up_ei, down_ei, up_f, down_f = [], [], [], []
-    for fine, coarse in zip(meshes[:-1], meshes[1:]):
+    for fine, coarse in zip(out_meshes[:-1], out_meshes[1:]):
         nf_ = len(fine["ids"])
         in_coarse = coarse["local"][fine["ids"]]  # coarse index or -1
         # midpoint (ICON vertex id) of every edge of the coarse triangles, from the
@@ -252,9 +370,10 @@ def main(input_args=None):
         down_f.append(gcreate.create_edge_features(dn, datastore, sender_mesh=coarse["mesh"],
                                                    receiver_mesh=fine["mesh"],
                                                    two_dim_features=args.two_dim_features))
-    for name, obj in [("mesh_up_edge_index", up_ei), ("mesh_down_edge_index", down_ei),
-                      ("mesh_up_features", up_f), ("mesh_down_features", down_f)]:
-        torch.save(obj, os.path.join(save_dir, f"{name}.pt"))
+    if not args.flat_multimesh:
+        for name, obj in [("mesh_up_edge_index", up_ei), ("mesh_down_edge_index", down_ei),
+                          ("mesh_up_features", up_f), ("mesh_down_features", down_f)]:
+            torch.save(obj, os.path.join(save_dir, f"{name}.pt"))
 
     # --- g2m: radius query, as in build_triangular_graph ---
     finest = meshes[0]
