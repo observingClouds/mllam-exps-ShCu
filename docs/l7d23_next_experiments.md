@@ -1,0 +1,511 @@
+# Next experiments on l7_domain23: transport, graph design and cold pools
+
+Status: December 2026. Builds on `docs/l7d23_experiments.md` ("the findings" below). This
+document first explains what limits the forecast, then derives design rules for sub-km
+graphs, then proposes experiments in phases. Each phase settles a question that the next
+one depends on.
+
+## 1. What limits the forecast
+
+Four constraints together explain the main findings: blurring at the first step, the
+large gap to the advection oracle, and cold pools that fade within 30–60 min. Each
+constraint is a property of the setup, not of the loss.
+
+### 1.1 The model does not move structures, even where its graph could
+
+**Reach of the current graph.** The current `hi_lam` with `--processor_layers 2` runs
+two down-up sweeps. Each sweep passes messages once along the same-level edges on the
+way down and once on the way up. That is 4 same-level hops per level and step:
+
+| Mesh level | Edge length (median) | Resolvable features (~2× spacing) | Reach per step (4 hops) |
+|---|---|---|---|
+| 0 | 0.95 km | ≳ 2 km | ~4 km |
+| 1 | 1.9 km | ≳ 4 km | ~8 km |
+| 2 | 3.8 km | ≳ 8 km | ~15 km |
+
+The edge lengths are measured from the graph. `docs/l7d23_experiments.md` gives
+0.75 / 1.5 / 3 km, which appear to be spacings from the area per node.
+
+**Scale analysis** (`analysis/advection_oracle_scales.py`; same tiles and 27 test
+forecasts as the advection oracle; +10 min). It shows which scales have to be moved, and
+how far.
+
+- **Displacement per step.** Measured per 20 km tile from `u_10m`: median 5.8 km, p90
+  7.4 km, p99 8.9 km.
+- **Steady motion.** The displacement from t−1 to t predicts the one from t to t+1 to
+  within 0.3 km (median; p90 0.8 km).
+- **Only scales above about 3 km carry skill at +10 min.** In each candidate below, only
+  the part above the cutoff is moved, and the part below it either stays in place or is
+  dropped. "Moving everything" is the advection oracle. Scores are relative RMSE of the
+  within-tile anomalies:
+
+  | Candidate | `qv_2m` | `t_2m` | `u_10m` |
+  |---|---|---|---|
+  | baseline model | 0.99 | 0.84 | 0.92 |
+  | move everything (oracle) | 0.56 | 0.80 | 0.61 |
+  | move scales > 1.5 km only | 0.54 | 0.79 | 0.59 |
+  | move scales > 3 km only | 0.54 | 0.78 | 0.59 |
+  | move scales > 6 km only | 0.61 | 0.77 | 0.66 |
+  | **truth-free:** past displacement, scales > 3 km, one global damping factor | **0.58** | 0.86 | **0.65** |
+
+  Moving scales below 3 km adds nothing: they decorrelate within 10 min. Scales of
+  3–6 km do matter, worth about 0.07 for `qv_2m` and `u_10m`.
+- **A truth-free advection beats the trained model.** It shifts each tile by its
+  displacement from t−1 to t, with one damping factor for the whole domain. It is better
+  than the model for `qv_2m` (0.58 vs 0.99) and `u_10m` (0.65 vs 0.92). `t_2m` is the
+  exception; it is less advective, because it is tied to the sea surface and cold pools
+  recover.
+- **The model fails even at the coarse scales its graph can represent.** Relative RMSE
+  per scale band, model vs undamped truth-free advection:
+
+  | Band | `qv_2m` | `t_2m` | `u_10m` |
+  |---|---|---|---|
+  | > 6 km (levels 1–2 represent these, with 8–15 km reach) | 0.93 vs **0.42** | **0.71** vs 0.86 | 0.82 vs **0.55** |
+  | 3–6 km | 1.03 vs **0.74** | **1.14** vs 1.22 | 1.00 vs **0.80** |
+  | < 3 km | 1.10 vs 1.04 | 1.26 vs 1.32 | 1.14 vs 0.98 |
+
+  The model's std ratio for scales > 6 km is only 0.54 for `qv_2m`. It damps structures
+  in place instead of moving them.
+
+**Consequences:**
+
+1. Reach is not the main problem. Levels 1 and 2 reach 8–15 km and resolve structures
+   from 4–8 km upwards, and the model still doesn't move 6–20 km structures. It does not learn transport, either because a
+   shift is hard to express with stacked mean-aggregated message passing, or because
+   training doesn't find it. The 6-layer and 5-level runs of the reach test showed no
+   effect for the same reason.
+2. Transport is needed for scales ≥ 3 km over up to about 9 km per step. Structures
+   below 3 km don't need to be moved; they have to be generated (phase 3). This makes
+   the requirements on the graph much smaller than in a design that moves everything.
+3. A deterministic model that blurs below 3 km at +10 min is correct under MSE. What is
+   wrong is the blurring of 3–20 km structures.
+
+### 1.2 The decoder is Eulerian
+
+- `m2g` uses exactly 3 edges per cell, from the corners of the containing level-0 mesh
+  triangle. It is close to a barycentric interpolation of a field on a 0.95 km mesh.
+- The grid representation that `m2g` updates is the cell's own embedding of `X_t` and
+  `X_{t-1}`, added as a residual. Detail finer than the mesh is therefore available only
+  at the cell where it was at time t, not where it is moving to.
+
+Sub-mesh detail can be kept in place (persistence) or smoothed away, but it cannot be
+moved. A sharp front at 0.25 km also needs nonlinear processing at grid resolution, which
+the decoder does not have.
+
+### 1.3 The noise has no spatial or temporal structure
+
+`base_hi_graph_model.py` draws noise independently per sample, mesh node and step, and
+adds it on levels 1 and 2. This has two consequences.
+
+- **In space**, independent noise per node is the natural source of the speckle in
+  experiment 5. The loss additions in experiments 6–8 suppress its symptoms. The
+  structure-free source is still there, which is why the penalty also takes away much of
+  the spread (spread/RMSE about 0.5).
+- **In time**, fresh noise at every step gives a member no memory of its own
+  perturbation. A cold pool that one member starts at +10 min is not continued
+  consistently at +20 min, because the noise that triggered it is gone. Births and
+  life cycles of new cold pools need perturbations that persist over 30–60 min.
+
+FGN (Alet et al. 2025) shows that fair CRPS on per-point marginals gives realistic joint
+structure when the noise is low-dimensional and global. Their noise is a 32-dimensional
+vector per member, which enters all layers through conditional layer norm. Spatial
+structure then has to come from the network.
+
+### 1.4 The inflow boundary is unknown after about 2 steps
+
+- The boundary band reaches at most 12.8 km from the interior (median 5.3 km), measured
+  from the domain23 datastores.
+- With `num_past_boundary_steps 2` and `num_future_boundary_steps 0`, the band holds
+  information for about 1–2 steps of advection.
+- At 12 m/s easterly flow, air from about 70 km upstream reaches the eastern part of the
+  domain by +100 min. That is a large fraction of the about 180 km east–west extent.
+
+The model cannot know what flows into that region, so long-lead scores mix forecast
+skill with guessing the inflow. Some of the "fading" of cold pools may be cold pools
+leaving the domain and being replaced by smooth guessed inflow.
+
+An operational sub-km model is nested in a km-scale host. Future boundaries from the host
+are therefore legitimate input, as in the MEPS/COSMO neural-lam setups.
+
+### 1.5 Little data
+
+The model is trained on about 20 days of one 180 × 120 km domain. Most events involve
+existing cold pools; there are probably only a few hundred cold-pool births.
+Generating new cold pools is a rare-event problem.
+
+## 2. Design rules for the graph at sub-km resolution
+
+km-scale models (GraphCast-, StormCast- or MEPS-type) step 1–6 h on 1–3 km grids, so
+features move 1–10 grid lengths per step, and the coarse levels of a hierarchy do the
+transport well. Here features move about 23 grid lengths (5.8 km / 0.25 km) per step,
+and the useful signal at +10 min sits at scales ≥ 3 km (section 1.1).
+
+- **R1 Transport explicitly, or in one hop.** A structure ≥ 3 km must be moved by up to
+  about 9 km per step: p99 of the displacement plus a few m/s of gust-front
+  propagation. The data show the model does not learn this through stacks of short
+  hops. Either the transport is built into the model, by warping with a displacement
+  field, or the level that resolves about 4 km (level 1, 1.9 km edges) gets edges that cover
+  9 km in 1–2 hops.
+- **R2 Aggregation must keep a single message.** A shift means "take the value from
+  the node upstream". Mean aggregation over a mixed set of short and long edges dilutes
+  that message. Use sum aggregation, or attention over edges, so that one upstream
+  sender can dominate.
+- **R3 Lagrangian skip.** The grid-resolution input added back by the decoder residual
+  must be at the departure point, not at the cell itself. Otherwise the decoder anchors
+  structures in place, which matches the damping seen in section 1.1.
+- **R4 Generate small scales locally.** Scales below 3 km are not moved but regenerated.
+  The finest level and the decoder need local capacity to make sharp fronts, but no long
+  reach. Long-range edges on level 0 are not needed.
+- **R5 Isotropy with direction.** Cold-pool fronts spread in all directions, while the
+  background flow is mostly easterly. Stencils cover all directions, and edge features
+  carry (dx, dy).
+- **R6 Boundary covers the inflow.** The band plus the future boundary must cover the
+  displacement over the forecast, or the evaluation must exclude the inflow strip.
+
+### Graph and model variants
+
+The interior is a 256 × 256 parallelogram lattice with two triangles per cell
+(131,072 = 2 · 256²), in canonical row-major order. The mesh nodes are ICON vertices of
+the coarser tree levels, which are also a lattice. Coarse ICON vertices are a subset of
+the finer ones.
+
+G0, G0s, G1 and G2 change only the graph files or a command-line option; neural-lam
+loads the graphs as they are. G4 is a change to the model. G3 is used in phase 3.
+
+| ID | Variant | Change | Size | Rules |
+|---|---|---|---|---|
+| G0 | current hierarchical graph, tree levels 1–3 | – | – | – |
+| G0s | G0 with sum aggregation | `--mesh_aggr sum` | – | R2 |
+| G1 | **dilated levels 1 and 2** | extra same-level edges in the 6 lattice directions: on level 1 at 2, 3 and 5 lattice steps (3.8, 5.7, 9.5 km), on level 2 at 2 and 3 steps (7.6, 11.4 km) | +104 k and +17 k edges (m2m 187 k → 308 k) | R1, R5 |
+| G2 | **flat multimesh** (GraphCast-like, `graph_lam`) | all edges of tree levels 1–4 (0.75–6 km) on the level-0 node set, as in a multimesh | ~190 k edges | R1 |
+| G4 | **advect-then-correct** on G0 | see below | almost free | R1, R3 |
+| G5 | G4 on G1 | | | R1–R3, R5 |
+| G3 | (phase 3) sharp decoder | m2g from all level-0 nodes within ~1.2 km (6–12 per cell); 2 grid-level GNN layers on the ICON cell adjacency | ~1.6 M grid edges | R4 |
+
+**Dilated edges (G1)** are built geometrically, so that they also work on the mesh
+extension over the band, which has no lattice coordinates.
+
+1. Take the 6 lattice directions from the level's own edges in the local tangent plane.
+2. For each node and target point `p + k · e_m`, connect the nearest node, if it lies
+   within a quarter of the level's spacing of the target.
+3. Give the edges the same 2-D features as the existing m2m edges, so that (dx, dy)
+   tells the hops apart.
+
+There are no long edges on level 0 (rule R4).
+
+**Advect-then-correct (G4):**
+
+1. **Displacement estimate, not learned.** From the model's two input states
+   (`X_{t-1}`, `X_t`; in a rollout, its own last two states), cross-correlate per
+   20 km tile on a ~0.35 km raster, as in `analysis/advection_oracle_scales.py`. Use
+   overlapping tiles with a 5 km stride, then smooth and interpolate to the cells. This
+   is an FFT on the GPU, computed once per step and without gradient. It uses only what
+   the model has as input, so it is truth-free in rollouts as well.
+2. **Warp.** Gather `X_t` (interior + band) onto the raster with a precomputed
+   nearest-cell map, `grid_sample` it bilinearly at the departure points `x − d`, and
+   gather the result back to the cells. With `d` ≤ 9 km, departure points stay within
+   the 12.8 km band.
+3. **Inputs.** Add `W(X_t)` to the grid inputs, next to `X_t` and `X_{t-1}`, and the
+   displacement `d` as two extra channels.
+4. **Lagrangian residual.** `X_{t+1} = W(X_t) + Δ`. The grid embedding sees `X_t` too,
+   so Δ can locally return towards the Eulerian state for `t_2m`, which advection does
+   not describe well (section 1.1).
+5. **Optional (G4b).** A small head on mesh level 1 predicts a correction `δd`, used
+   through the differentiable `grid_sample`.
+
+The scale analysis puts the gain of this design in numbers. Step 1 alone, with one
+damping factor, reaches 0.58 / 0.86 / 0.65 at +10 min, against the baseline's
+0.99 / 0.84 / 0.92 (`qv_2m` / `t_2m` / `u_10m`). The network then only has to learn the
+correction.
+
+## 3. Experiments
+
+All experiments evaluate as in phase 0. Short runs use the same budget: 4 epochs, cosine
+learning rate, the same seed. The variant should be the only difference.
+
+### Phase 0: evaluation that can see cold pools (no training)
+
+Without these metrics, the later phases can't show whether cold pools improved.
+
+| ID | What | Output |
+|---|---|---|
+| E0.1 | **Inflow-aware masks**: score separately (a) the whole interior, (b) "known" cells whose upstream departure point at lead t lies inside interior + band, using the truth-mean wind per forecast, and (c) the inflow strip | Share of the +100 min error that comes from inflow. Rerun the existing tables with mask (b) |
+| E0.2 | **Advection baseline without truth** (open question 4): estimate the shift per 20 km tile from `X_{t-1} → X_t` by cross-correlation, then advect `X_t`, `X_{t+1}`, … by it. Variants: domain-wide shift; tile shifts; 10 m wind × factor | The skill reachable with information the model has; the target for G4 |
+| E0.3 | **Cold-pool objects**: `t_2m` anomaly from the 20 km tile mean below −0.5 K (also test −1 K), connected components ≥ 1 km². Compare count, area distribution, mean ΔT, and lifetime from overlap tracking between steps, member vs truth | Cold-pool births, deaths and lifetimes per run |
+| E0.4 | **Gust-front metrics**: distribution of the 10 m wind convergence −∇·v and of \|∇t_2m\| at object edges; 99th-percentile ratio member/truth | Front sharpness, which an RMS sharpness misses |
+| E0.5 | **Spectra on the lattice**: 2-D FFT per triangle sub-lattice, with a window, of `t_2m`, `qv_2m` and `u_10m`; ratio member/truth per wavelength at +10, +50 and +100 min | Shows at which scale energy is lost or added. Replaces the 6-neighbour small-scale ratio |
+| E0.6 | **Rain FSS** of `rain_gsp_rate` at 1, 4 and 16 km | Convective cells are the source of new cold pools |
+
+### Phase 1: boundary (deterministic baseline, cheap)
+
+| ID | Change | Question |
+|---|---|---|
+| B1 | `num_future_boundary_steps 1` | How much of the long-lead error, and of the cold-pool "fading", is unknown inflow? |
+| B2 | B1 + band widened to ~20 km | Does a band of about 3 steps of advection help further? |
+
+The band's information enters the mesh through the extended level-0 mesh. B2 matters most
+for G0, with short level-0 reach, and less for G1 and G2.
+
+**Decision:** if B1 clearly helps on the inflow strip, keep future boundaries for all
+later phases. They are physically justified for a nested sub-km model.
+
+### Phase 2: transport (deterministic)
+
+**Question:** which graph or model change makes the model move structures ≥ 3 km
+correctly, at the lowest cost?
+
+Phase 2 is deterministic, with plain wMSE. Below 3 km there is no deterministic skill at
++10 min (section 1.1), so blurring there is correct, and a spectral loss would only
+confuse the comparison. The comparison is made per scale band instead.
+
+#### 2a. Reference without training
+
+| ID | What |
+|---|---|
+| A1 | **Truth-free advection over the rollout:** shift by `k · d` at lead k, using the displacement from `X_{t-1} → X_t`, scales > 3 km, one damping factor per lead (fitted on training data). Leads +10 to +60 min. The reference row of every phase-2 table |
+| A2 | **How steady is `d`?** Compare `d(t+k)` with `d(t)` for k = 1…10. Decides whether G4 can keep `d` from the initial states over a rollout or must re-estimate it each step |
+
+Both are extensions of `analysis/advection_oracle_scales.py`. A1 needs tiles with
+margins up to 6 × 9 km, so use fewer, central tiles at long leads.
+
+#### 2b. T0: can the architecture execute a known shift?
+
+This is a synthetic task that isolates transport from physics and from uncertainty.
+
+- **Input:** `X_t`, plus the displacement `(dx, dy)` as a forcing channel that is
+  constant over the domain.
+- **Target:** the > 3 km part of `X_t`, shifted by `(dx, dy)`. The small scales are
+  removed from the target, so it is fully predictable.
+- **Displacement:** drawn per sample, uniform in direction, magnitude 3–9 km.
+- **Implementation:** a wrapper around the dataset that replaces the target. It uses the
+  same raster and `grid_sample` warp as G4, so the code is shared.
+
+| Run | Graph |
+|---|---|
+| T0-G0 | G0 |
+| T0-G0-pl6 | G0, 6 processor layers |
+| T0-G0s | G0, sum aggregation |
+| T0-G1 | G1 |
+| T0-G2 | G2 |
+
+- **Budget:** 1 epoch each (about 25–40 min on the H100).
+- **Score:** relative RMSE and std ratio per band (> 6 km, 3–6 km), and as a function of
+  the displacement magnitude.
+- **Expectation:** if G0 already gets low errors here, the graph can shift and the real
+  runs fail for a reason in training. Then G4 and the loss matter more than the graph.
+  If G0's error grows with the displacement and G1 or G2 stays low, reach and hops are
+  the cause.
+
+G4 is not tested in T0, because it executes the shift by construction.
+
+#### 2c. G-sweep on real data
+
+| Run | Variant | What it tests |
+|---|---|---|
+| P-G0 | G0 | reference at the same budget as the others |
+| P-G0s | G0, sum aggregation | R2 on its own |
+| P-G1 | G1 | reach for 3–9 km at level 1 |
+| P-G2 | G2 | flat multimesh against the hierarchy |
+| P-G4 | G4 on G0 | explicit transport |
+| P-G4b | G4 with the learned correction `δd` | whether a learned correction of `d` helps |
+| P-G5 | G4 on G1 | whether graph reach still adds anything once transport is explicit |
+
+- **Training:** wMSE, 6 epochs with 1 step, then 1 epoch with 4 steps. The same seed
+  and learning rate schedule for all runs.
+- **Order:** run P-G4 and P-G0 first, in parallel with T0. G4 does not depend on T0.
+  Run P-G1, P-G2 and P-G5 only if T0 shows a graph effect.
+- **Scores:**
+  - relative RMSE and std ratio per band (> 6 km, 3–6 km, < 3 km), at +10, +30 and
+    +60 min;
+  - whole-field RMSE, with and without the inflow strip (E0.1);
+  - for each run, the gap to A1 at the same lead.
+- **Success:** for `qv_2m` and `u_10m` at +10 min, the > 6 km and 3–6 km bands are at
+  or below A1 (about 0.42 and 0.74 for `qv_2m`; 0.55 and 0.80 for `u_10m`), and they
+  stay there at +60 min. `t_2m` is not worse than P-G0.
+- **Decision:** take the cheapest variant within about 5 % of the best into phase 3.
+
+#### 2d. Code for phase 2
+
+| Part | Where | Needed for | Status |
+|---|---|---|---|
+| `--dilate LEVEL:S1,S2,…` | `src/build_icon_graph.py` | G1 | done |
+| `--flat-multimesh` (merge tree levels into the level-0 node set) | `src/build_icon_graph.py` | G2 | done |
+| flat graphs in `load_graph` (the non-hierarchical branch failed) | `neural_lam/graph_data.py` | G2 | fixed |
+| `GridRaster`: cells ↔ 0.25 km raster (Delaunay weights), bilinear sampling, `warp` | `neural_lam/warp.py` | T0, G4 | done, tested |
+| `DisplacementEstimator`: FFT cross-correlation per tile on the raster | `neural_lam/warp.py` | G4 | done, tested |
+| `--advect {none,fixed,online}` and the Lagrangian residual | neural-lam `base_graph_model.py` | G4 | done |
+| `--synthetic_shift MIN MAX` target wrapper (`SyntheticShiftDataset`) | neural-lam `weather_dataset.py` | T0 | done |
+| band scores for rollouts | `analysis/` (from `advection_oracle_scales.py`) | all | open |
+
+**`--advect`** (graph models; needs `--num_past_boundary_steps 2`):
+
+- **What the model does at each step.**
+  - It estimates the displacement `d` from `X_{t-1}` and `X_t` with
+    `DisplacementEstimator`, over the interior and the band, using the correlation of
+    `--advect_vars` (default `qv_2m u_10m v_10m t_2m`).
+  - It warps `X_t` by `d`.
+  - It adds `W(X_t)` and `d / 5 km` to the grid inputs. This is +10 + 2 channels.
+  - It predicts `X_{t+1} = W(X_t) + Δ`, with the output clamping applied around
+    `W(X_t)`.
+- **The two modes.** `online` re-estimates `d` at every rollout step, from the model's
+  own last two states. `fixed` estimates `d` once, from the initial states, and keeps it
+  for the whole rollout. Which one is right depends on A2.
+- **Where the band state comes from.** The band state at `t-1` and `t` is taken from the
+  windowed boundary forcing. For the step that predicts `t+1`, window −2 is `t-1` and
+  window −1 is `t` (checked on the data). It is converted to the standardization of
+  the interior. The column map is in the graph payload (`advect_bnd_*`), so it holds
+  for each domain.
+- **Raster and estimator.** They are built once per domain and device. This takes
+  about 4 s.
+- **Checked on 9 test forecasts.** At +10 min, the untrained model's `W(X_t)` has an
+  RMSE of 0.32 / 0.41 / 0.27 (`qv_2m` / `t_2m` / `u_10m`). Persistence has
+  0.71 / 0.80 / 0.55.
+
+**`--synthetic_shift MIN MAX`** (T0; `--synthetic_lowpass_km`, default 3):
+
+- **The task.** For each sample, `d` is drawn with a uniform direction and a magnitude
+  uniform in [MIN, MAX] km per step. `S_j` is `X_t` moved by `j·d`, low-passed above
+  3 km for `j ≥ 1`.
+  - init = (`S_-1`, `S_0`);
+  - target k = `S_k`;
+  - the state variables in the boundary forcing are replaced by `S_j` at the matching
+    time;
+  - `d / 5 km` is added as two forcing channels.
+- **Splits.** The task replaces all splits. In val and test, `d` is fixed per sample,
+  given by `SyntheticShiftDataset.displacement(idx)` with seed 0. This is needed to
+  score against `|d|`.
+- **Limitation at lead ≥ 2.** From lead 2 on, the shift `k·d` can reach beyond the
+  12.8 km band. There the target keeps the low-passed field without a shift. Score
+  multi-step T0 only on cells whose departure point lies inside interior + band.
+  Train T0 with 1 step.
+
+Example (P-G4 and T0-G0, with the settings of the other phase-2 runs):
+
+```
+python -m neural_lam.train_model $COMMON --graph_names icon_tree123ext_l7_domain23_hierarchical \
+    --num_past_boundary_steps 2 --advect online ...
+python -m neural_lam.train_model $COMMON --graph_names icon_tree123ext_l7_domain23_hierarchical \
+    --num_past_boundary_steps 2 --synthetic_shift 3 9 --epochs 1 ...
+```
+
+**First wave:** `machines/pipeline.l7d23_phase2_transport.sh`. It runs P-G0 and P-G4
+(6 epochs with 1 step, then 1 epoch with 4 steps, then test rollouts to +60 min) in
+parallel with the T0 runs T0-G0, T0-G0-pl6, T0-G0s, T0-G1 and T0-G2. `SMOKE=1` runs the
+whole chain in a few minutes. In the smoke run, T0-G2 (`graph_lam`) hit the known
+loader teardown abort after its 5 limited batches; its checkpoint and test evaluation
+were fine.
+
+**Built graphs** (in `data/graph`, not tracked by DVC):
+
+- G1 `icon_tree123ext_dil1-235_2-23_l7_domain23_hierarchical`
+  (`--tree-levels 1 2 3 --dilate 1:2,3,5 2:2,3`)
+- G2 `icon_tree1234ext_multimesh_l7_domain23` (`--tree-levels 1 2 3 4 --flat-multimesh`)
+
+Both trained for 20 batches: G1 with `hi_lam`, G2 with `graph_lam` (1.7 M parameters with
+4 processor layers, against 8.2 M for `hi_lam`).
+
+**Warp module check** (`analysis/warp_advection_check.py`, the same 27 test forecasts,
++10 min). The displacement is estimated from `X_{t-1}` and `X_t` over interior + band;
+`X_t` is then warped by it. This takes 32 ms per step on the H100.
+
+| | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| RMSE in std units, baseline model | 0.67 | 0.47 | 0.43 |
+| RMSE in std units, persistence | 0.70 | 0.69 | 0.51 |
+| RMSE in std units, **warp, undamped** | **0.29** | **0.35** | **0.24** |
+| within-tile rel. RMSE, numpy "past d, global a" (section 1.1) | 0.60 | 0.87 | 0.66 |
+| within-tile rel. RMSE, warp, one damping factor | **0.55** | **0.63** | **0.61** |
+| within-tile rel. RMSE, advection oracle (truth displacement) | 0.56 | 0.80 | 0.61 |
+
+At +10 min, the warp without any training halves the RMSE of the trained model. It is
+better than the numpy version, most of all for `t_2m`, because the displacement:
+
+- comes from four variables together;
+- is smooth and sub-pixel;
+- is interpolated to each cell instead of one integer shift per tile.
+
+Without using the truth, it matches the advection oracle. This makes P-G4 the first run
+to do.
+
+### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
+
+This phase also tests the sharp decoder G3, because scales below 3 km have to be generated, not moved.
+
+Use the loss of experiment 8 (tiles of 1–8 km, small-scale penalty), with the penalty
+weight lowered to 1, 2 members, and 4-step rollouts.
+
+| ID | Noise | Expected effect |
+|---|---|---|
+| N0 | current: independent per node and step, levels 1–2 | reference |
+| N1 | **global functional noise** (FGN-like): a 32-dimensional vector per member and step, through conditional layer norm in all processor and decoder MLPs | spread as different coherent "versions" of the evolution; no speckle source |
+| N2 | **spatially correlated fields**: Gaussian random fields with correlation lengths of 2, 5 and 15 km, sampled on the lattice, on all levels including 0 | local births at the right scale (cold pools 2–20 km) |
+| N3 | N1 or N2 (whichever is better) + **AR(1) in time**: `ε_t = ρ ε_{t−1} + √(1−ρ²) η_t`, with ρ = 0.7–0.9 per 10 min | members keep their perturbation, so cold pools that start can develop |
+
+**Targets:** spread/RMSE 0.9–1.1, a spectral ratio of about 1 for scales of 1–20 km, and,
+from the E0.3 objects, cold-pool births per hour per 100 km² close to the truth's.
+
+With N1 or N2 the small-scale penalty may become unnecessary. Test that by setting its
+weight to 0 in the best N run.
+
+### Phase 4: rollouts for the cold-pool life cycle
+
+Cold pools live 1–3 h. Training on 40-min rollouts (4 steps) cannot teach their decay
+or their new triggering along gust fronts.
+
+| ID | Change |
+|---|---|
+| C1 | 4 → 6 → 10-step curriculum with gradient checkpointing, 2 members. The memory saved by G4 and N1 (simpler noise) may allow 4 members at 6 steps. |
+| C2 | C1 + **front loss**: fair CRPS of \|∇t_2m\| and of −∇·v₁₀ on 1 and 4 km tiles. Fronts get gradients even where their position is uncertain |
+| C3 | C1 + **event weights**: double the loss weight on cells within 5 km of truth cold-pool objects or rain cells (E0.3 and E0.6) |
+| C4 | best of C1–C3, trained to convergence (not done in any stochastic step so far) |
+
+### Phase 5: more data
+
+| ID | Change |
+|---|---|
+| D1 | Multi-domain training (domain23 + domain50 + further level-7 domains) with the phase 2–4 setup, evaluated on the domain23 test set and on a held-out domain |
+| D2 | **180° rotation augmentation**: rotate the parallelogram by 180° (it maps onto itself) and flip the signs of u and v. On an f-plane this keeps the Coriolis term; at 13°N the β-effect and SST gradients over 100 min are small. Mirroring is not allowed, because it flips the Coriolis sign. It doubles the flow regimes (easterly ↔ westerly) and forces the model to learn transport from the wind instead of "everything moves west" |
+| D3 | All 42 simulation days for train/val/test, if the split allows |
+
+### Phase 6 (alternative if phases 3–4 stall): generative decoder at grid resolution
+
+The GNN predicts a mean on the mesh. A conditional diffusion or flow-matching model on the
+256 × 256 × 2 lattice then generates the grid-scale residual, as CorrDiff and StormCast do
+at km scale. Graph-EFM (Oskarsson et al. 2024) is the closer relative: latent variables
+on the hierarchical mesh, which already fits the neural-lam code. This is the most
+expensive option; consider it only if structured noise plus fronts in the loss does not
+create realistic cold pools.
+
+## 4. Order and dependencies
+
+```
+Phase 0 (metrics) ──► Phase 1 (boundary) ──► Phase 2 (transport: A1, T0, G-sweep) ──► Phase 3 (noise) ──► Phase 4 (rollouts) ──► Phase 5 (data)
+                                                                                         └─► Phase 6 only if needed
+```
+
+- **Phases 0 and 1** don't depend on any new code in neural-lam, apart from evaluation
+  scripts and setting `num_future_boundary_steps`.
+- **Phase 2 can start in parallel with phases 0 and 1.** Its band scores at +10 min
+  don't need future boundaries. Its long-lead scores should use the inflow mask of
+  E0.1.
+- **T0 and P-G4** are the most informative new experiments. Together they show whether
+  the failure to move structures comes from the graph or from what the model learns.
+- **New code needed:** for phase 2, see 2d. For the later phases:
+  - an m2g radius or k option and grid–grid layers (G3);
+  - noise options `--noise_type {node,global,grf}` and `--noise_ar_rho` (N1–N3);
+  - front-loss and event-weight options (C2, C3);
+  - rotation augmentation in the dataset (D2).
+
+## References
+
+- Alet et al. 2025, *Skillful joint probabilistic weather forecasting from marginals*
+  (FGN), arXiv:2506.10772
+- Pathak et al. 2024/2026, *Kilometer-scale convection allowing model emulation using
+  generative diffusion modeling* (StormCast), arXiv:2408.10958, Sci. Adv.
+- *Learning to Advect: A Neural Semi-Lagrangian Architecture for Weather Forecasting*
+  (PARADIS), 2026, arXiv:2601.21151
+- Oskarsson et al. 2023, *Graph-based neural weather prediction for limited area
+  modeling*, arXiv:2309.17370
+- Oskarsson et al. 2024, *Probabilistic weather forecasting with hierarchical graph
+  neural networks* (Graph-EFM), arXiv:2406.04759
+- Schulz, Oskarsson, Denby, EGU26-16552
