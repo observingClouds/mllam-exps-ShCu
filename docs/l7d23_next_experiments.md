@@ -71,7 +71,7 @@ how far.
 
 1. Reach is not the main problem. Levels 1 and 2 reach 8–15 km and resolve structures
    from 4–8 km upwards, and the model still doesn't move 6–20 km structures. It does not learn transport, either because a
-   shift is hard to express with stacked mean-aggregated message passing, or because
+   shift is hard to express with stacked message passing, or because
    training doesn't find it. The 6-layer and 5-level runs of the reach test showed no
    effect for the same reason.
 2. Transport is needed for scales ≥ 3 km over up to about 9 km per step. Structures
@@ -149,7 +149,9 @@ and the useful signal at +10 min sits at scales ≥ 3 km (section 1.1).
 - **R2 Aggregation must keep a single message.** A shift means "take the value from
   the node upstream". Mean aggregation over a mixed set of short and long edges dilutes
   that message. Use sum aggregation, or attention over edges, so that one upstream
-  sender can dominate.
+  sender can dominate. (`hi_lam` always sums: `--mesh_aggr` is read only by
+  `graph_lam`, so every `hi_lam` run in this document, including section 1.1, used sum
+  aggregation; see 2e.)
 - **R3 Lagrangian skip.** The grid-resolution input added back by the decoder residual
   must be at the departure point, not at the cell itself. Otherwise the decoder anchors
   structures in place, which matches the damping seen in section 1.1.
@@ -175,7 +177,7 @@ loads the graphs as they are. G4 is a change to the model. G3 is used in phase 3
 | ID | Variant | Change | Size | Rules |
 |---|---|---|---|---|
 | G0 | current hierarchical graph, tree levels 1–3 | – | – | – |
-| G0s | G0 with sum aggregation | `--mesh_aggr sum` | – | R2 |
+| G0s | G0 with sum aggregation | `--mesh_aggr sum`: has no effect on `hi_lam`, which always sums, so G0s = G0 (2e) | – | R2 |
 | G1 | **dilated levels 1 and 2** | extra same-level edges in the 6 lattice directions: on level 1 at 2, 3 and 5 lattice steps (3.8, 5.7, 9.5 km), on level 2 at 2 and 3 steps (7.6, 11.4 km) | +104 k and +17 k edges (m2m 187 k → 308 k) | R1, R5 |
 | G2 | **flat multimesh** (GraphCast-like, `graph_lam`) | all edges of tree levels 1–4 (0.75–6 km) on the level-0 node set, as in a multimesh | ~190 k edges | R1 |
 | G4 | **advect-then-correct** on G0 | see below | almost free | R1, R3 |
@@ -236,6 +238,57 @@ Without these metrics, the later phases can't show whether cold pools improved.
 | E0.5 | **Spectra on the lattice**: 2-D FFT per triangle sub-lattice, with a window, of `t_2m`, `qv_2m` and `u_10m`; ratio member/truth per wavelength at +10, +50 and +100 min | Shows at which scale energy is lost or added. Replaces the 6-neighbour small-scale ratio |
 | E0.6 | **Rain FSS** of `rain_gsp_rate` at 1, 4 and 16 km | Convective cells are the source of new cold pools |
 
+**Done so far:** E0.1 (the "known cells" mask of `analysis/score_phase2.py`), E0.2 (the A1
+and warp references, 2a and 2e), and E0.3–E0.5 in `analysis/coldpool_metrics.py`
+(below). E0.6 (rain FSS) is still open.
+
+#### Cold-pool metrics of the phase-2 models (E0.3–E0.5)
+
+`analysis/coldpool_metrics.py`, on the 158 test forecasts of 2e; output in
+`logs/l7d23_phase2/coldpool_metrics.{csv,log}`. The metrics are computed on the 0.25 km
+interior raster, in a region eroded by 10 km (7,080 km²). Cold pools are objects of 8-connected pixels where the
+`t_2m` anomaly from the 20 km moving mean is below −0.5 K (or −1 K), of at least 1 km².
+An object is born if it overlaps no object of the previous step, neither in place nor
+moved by the domain-median displacement (0.5 km tolerance). Spectra: 8 windows of 40 km
+with a Hann taper. Fronts: p99 of `|∇t_2m|` and of the 10 m convergence `−∇·v`.
+
+In the truth, cold pools at −0.5 K occur at 1.72 per 1000 km² and cover 2 % of the area
+(mean 11 km², mean anomaly −0.67 K); about 3.1 are born per hour per 1000 km². At −1 K:
+0.43 per 1000 km², 1.5 births per hour per 1000 km².
+
+| At +60 min | `t_2m` variance 4–8 km (model / truth) | `qv_2m` variance 4–8 km | objects < −0.5 K per 1000 km² | births per h per 1000 km² | pixel hit rate | p99 `\|∇t_2m\|` (model / truth) | p99 `−∇·v` (model / truth) |
+|---|---|---|---|---|---|---|---|
+| truth | 1 | 1 | 1.72 | 3.1 | 1 | 1 | 1 |
+| persistence | 0.99 | 0.98 | 1.72 | 0 | 0.04 | 1.01 | 1.00 |
+| warp | 0.98 | 0.91 | 1.72 | 0.9 | 0.04 | 0.98 | 0.94 |
+| P-G0, fine-tuned | 0.11 | 0.21 | 0.02 | 0.01 | 0 | 0.34 | 0.48 |
+| P-G4 (1 step) | 1.21 | 0.37 | 3.08 | 3.3 | 0.07 | 1.20 | 0.50 |
+| P-G4, fine-tuned (1 epoch) | 0.26 | 0.31 | 0.29 | 0.35 | 0.01 | 0.43 | 0.40 |
+| P-G4, fine-tuned (3 epochs, 2g) | 0.36 | 0.30 | 0.43 | 0.48 | 0.01 | 0.52 | 0.40 |
+
+Findings:
+
+- **The fine-tuned models lose almost every cold pool within an hour.** P-G4
+  (1 epoch) goes from 1.72 to 0.29 objects per 1000 km² by +60 min. Its objects at −1 K
+  are gone by +30 min. It has about a tenth of the truth's births. The models without
+  the warp (G0) lose all objects within 30 min.
+- **The 1-step P-G4 has the right number of objects but in the wrong places:** the
+  growing `t_2m` small scales of 2e form spurious objects (hit rate 0.07). The 4-step
+  fine-tune removes them and damps the real cold pools with them.
+- **The spectra quantify the damping.** P-G4 (1 epoch) keeps about 70 % of the variance
+  at 2–40 km at +10 min. At +60 min it keeps 20–35 % for `t_2m` and `u_10m`, 20–50 % for
+  `qv_2m`, and less than 10 % below 2 km. Fronts weaken at the same rate. The
+  warp keeps more than 90 % of them.
+- **The G0 models have grid-scale noise in `u_10m`:** 2 to 6 times the truth's variance
+  at 0.5–1 km. P-G4 shows none after fine-tuning.
+- **Phase 3 has these targets:** births close to 3 per hour per 1000 km² instead of 0.35,
+  spectral ratios of about 1, and a hit rate above that of the 1-step model.
+- **Caveats:**
+  - The tracking creates some births by itself: the warp shows about 0.9 per hour.
+  - With 8 windows, the 16–40 km band is noisy.
+  - The raster's linear interpolation smooths everything below about 1 km.
+  - Lifetimes cannot be measured from 60-min rollouts.
+
 ### Phase 1: boundary (deterministic baseline, cheap)
 
 | ID | Change | Question |
@@ -248,6 +301,16 @@ for G0, with short level-0 reach, and less for G1 and G2.
 
 **Decision:** if B1 clearly helps on the inflow strip, keep future boundaries for all
 later phases. They are physically justified for a nested sub-km model.
+
+**What B1 adds:** neural-lam's boundary window is counted from the target time t+1, so
+with `num_future_boundary_steps 0` every step already sees the band at t+1. B1 adds the
+band at t+2.
+
+**B1 running** (`machines/pipeline.l7d23_phase1_b1.sh`, started 2026-12-15): P-G4 with
+`--num_future_boundary_steps 1`, otherwise as the first wave (6 epochs with 1 step, then 1
+epoch with 4 steps, `--advect online` for comparability with `p2-g4-ar4`). Then the
+6-step test evaluations, and scores against P-G4 in `scores_real_b1.csv`, where the
+"known cells" column is the inflow mask.
 
 ### Phase 2: transport (deterministic)
 
@@ -284,7 +347,7 @@ This is a synthetic task that isolates transport from physics and from uncertain
 |---|---|
 | T0-G0 | G0 |
 | T0-G0-pl6 | G0, 6 processor layers |
-| T0-G0s | G0, sum aggregation |
+| T0-G0s | G0, sum aggregation (turned out to be identical to T0-G0, see 2e) |
 | T0-G1 | G1 |
 | T0-G2 | G2 |
 
@@ -303,7 +366,7 @@ G4 is not tested in T0, because it executes the shift by construction.
 | Run | Variant | What it tests |
 |---|---|---|
 | P-G0 | G0 | reference at the same budget as the others |
-| P-G0s | G0, sum aggregation | R2 on its own |
+| P-G0s | G0, sum aggregation | R2 on its own (moot: `hi_lam` already sums, see 2e) |
 | P-G1 | G1 | reach for 3–9 km at level 1 |
 | P-G2 | G2 | flat multimesh against the hierarchy |
 | P-G4 | G4 on G0 | explicit transport |
@@ -337,6 +400,8 @@ G4 is not tested in T0, because it executes the shift by construction.
 | `--synthetic_shift MIN MAX` target wrapper (`SyntheticShiftDataset`) | neural-lam `weather_dataset.py` | T0 | done |
 | band scores for rollouts, A1, T0 scores | `analysis/score_phase2.py` | all | done |
 | A2: steadiness of `d`, fixed/online/oracle-`d` warps | `analysis/displacement_steadiness.py` | A2 | done |
+| `--directional`: along, across and size of `d` per edge, embedded and added to every edge set | neural-lam `directional.py`, `base_graph_model.py`, `base_hi_graph_model.py`, `graph_lam.py` | 2i | done, tested |
+| dense displacement oracle: `D` fitted through the warp on 20–2.5 km control grids | `analysis/dense_displacement_oracle.py` | 2h | done |
 
 **`--advect`** (graph models; needs `--num_past_boundary_steps 2`):
 
@@ -510,6 +575,15 @@ Findings on T0:
   `s = −1`, which is `X_{t-1}`, the other input state; nothing points towards `s = 1`.
 - The differences in validation loss between the T0 runs (0.53–0.65) come from how well
   they smooth, not from transport.
+- **T0-G0s is not a sum-aggregation test.** `--mesh_aggr` is passed only to the
+  processor of `graph_lam`. In `hi_lam` every InteractionNet (g2m, m2g, same-level, up,
+  down) uses the default sum aggregation, and `--mesh_aggr mean` in the pipelines is
+  ignored. T0-G0 and T0-G0s are therefore the same configuration with the same seed
+  (11). Their differences come from non-deterministic GPU training in bf16 and measure
+  run-to-run noise: up to 0.02 in relative RMSE and up to 0.08 in std ratio (`t_2m` at
+  +10 min: 0.68 against 0.60). Of the T0 runs only T0-G2 (`graph_lam`) used mean
+  aggregation, and it is no different from the others. R2 was met in all `hi_lam` runs,
+  including P-G0 and P-G4.
 - **Decision (2c):** T0 shows no graph effect, so P-G1, P-G2 and P-G5 are not run.
   Reach and hops are not what keeps the model from moving structures. A message-passing
   layer can shift a field only by weighting messages with the projection of the edge
@@ -598,17 +672,162 @@ Findings:
 - The one epoch of 4-step training already gave the whole gain. The 1-epoch model
   (`p2-g4-ar4`) remains the starting model for phase 3.
 
+#### 2h. Dense displacement oracle: is finer motion worth resolving?
+
+A2 can only see motion at the scale of the estimator's 20 km tiles, and the divergent
+outflow of a cold pool below about 10 km is not part of it. A finer displacement field
+would need explicit transport in the model: vector variables, a learned per-cell `δd`,
+or an equivariant processor. This oracle measures what such a field could gain at best.
+
+`analysis/dense_displacement_oracle.py`, on the same 158 test forecasts as A2. Output
+is in `logs/l7d23_phase2/dense_displacement_oracle{,_no_t2m}.{csv,log}`.
+
+- **The fit.** For each truth step `X_{t+k-1} → X_{t+k}`, a displacement field `D_k` on
+  a regular control grid (bilinear between control points) is fitted by gradient descent
+  through the differentiable warp (`GridRaster.warp_raster`). It minimizes the MSE of
+  the warped state against the truth over the interior, on low-passed fields (3 km for
+  control spacings ≥ 10 km, 1.5 km below). The fit starts from the tile `d_k` of A2 and
+  goes coarse to fine: 20, 10, 5 and 2.5 km, each spacing starting from the previous
+  result.
+- **The forecasts.** As the A2 chains: `X_t` moved step by step by `D_k`, with the band
+  from the boundary data at each step.
+- **Two checks against fitting that is not transport.** A fine field can also stretch
+  and squeeze structures, which mimics growth and decay.
+  - *Truth-free*: `D_0` fitted the same way to `X_{t-1} → X_t`, which a forecast knows
+    at its start, and kept over the rollout (the dense counterpart of `--advect fixed`).
+  - *Held-out variable*: `D` fitted on `qv_2m`, `u_10m` and `v_10m` only, and scored on
+    `t_2m`, which the fit did not see.
+
+**The fit:** the RMS of `D − d_k` is 0.4 / 0.7 / 0.9 / 1.0 km per step for 20 / 10 / 5 /
+2.5 km (RMS `|d_k|` 5.9 km). The one-step RMSE of the 1.5 km low-passed fields is 0.59
+without motion, 0.26 with the tile `d_k`, 0.21 with the 5 km field and 0.18 with the
+2.5 km field.
+
+**Fitted on all four variables: > 6 km relative RMSE at +10 / +30 / +60 min**
+
+| Displacement | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| fixed tile `d_0` (truth-free) | 0.39 / 0.79 / 1.08 | 0.47 / 0.96 / 1.27 | 0.52 / 0.99 / 1.25 |
+| tile `d_k` (A2 oracle) | 0.39 / 0.77 / 1.03 | 0.46 / 0.91 / 1.23 | 0.50 / 0.94 / 1.21 |
+| dense 20 km | 0.38 / 0.76 / 1.01 | 0.44 / 0.88 / 1.19 | 0.50 / 0.93 / 1.20 |
+| dense 10 km | 0.37 / 0.74 / 1.00 | 0.40 / 0.83 / 1.18 | 0.47 / 0.90 / 1.21 |
+| dense 5 km | 0.33 / 0.69 / 0.96 | 0.34 / 0.75 / 1.11 | 0.43 / 0.86 / 1.19 |
+| dense 2.5 km | 0.26 / 0.58 / 0.82 | 0.26 / 0.59 / 0.92 | 0.37 / 0.73 / 1.03 |
+| dense 5 km, fixed `D_0` (truth-free) | 0.45 / 0.84 / 1.10 | 0.54 / 1.02 / 1.29 | 0.59 / 1.04 / 1.26 |
+| dense 2.5 km, fixed `D_0` (truth-free) | 0.47 / 0.84 / 1.08 | 0.55 / 1.00 / 1.25 | 0.60 / 1.03 / 1.23 |
+
+For RMSE: `qv_2m` at +10 / +30 / +60 min is 0.30 / 0.48 / 0.57 with the tile `d_k`,
+0.26 / 0.42 / 0.52 with the 5 km field and 0.22 / 0.36 / 0.45 with the 2.5 km field.
+P-G4 fine-tuned has 0.30 / 0.45 / 0.53 (2e).
+
+**`t_2m` held out of the fit: `t_2m` scores at +10 / +30 / +60 min**
+
+| Displacement | > 6 km rel. RMSE | RMSE |
+|---|---|---|
+| tile `d_k` (A2 oracle) | 0.46 / 0.91 / 1.23 | 0.35 / 0.55 / 0.70 |
+| dense 20 km | 0.46 / 0.90 / 1.22 | 0.35 / 0.55 / 0.70 |
+| dense 10 km | 0.44 / 0.89 / 1.27 | 0.34 / 0.56 / 0.74 |
+| dense 5 km | 0.43 / 0.95 / 1.37 | 0.32 / 0.60 / 0.83 |
+| dense 2.5 km | 0.43 / 0.94 / 1.34 | 0.32 / 0.60 / 0.84 |
+
+In the same run, the fitted `qv_2m` still gains as much as before (> 6 km at +60 min:
+0.78 with the 2.5 km field).
+
+Findings:
+
+- **Fitted to the truth, finer fields look like a large gain.** Almost all of it
+  appears below 10 km: 20 and 10 km fields stay within 0.05 of the tile oracle, while
+  the 2.5 km field lowers the > 6 km relative RMSE at +60 min to 0.82 (`qv_2m`) and
+  0.92 (`t_2m`).
+- **It is not motion that the variables share.** With `t_2m` held out, fields finer than
+  20 km make `t_2m` worse than the tile `d_k` from +30 min (> 6 km at +60 min: 1.23 →
+  1.34–1.37; RMSE 0.70 → 0.83). Only at +10 min is there a small gain (0.46 → 0.43). The
+  fine fields mainly reshape each variable they are fitted to: growth and decay,
+  not transport. `t_2m` is the least advective variable (1.1), so this is the
+  strictest test, but `qv_2m` and the winds cannot be checked the same way without
+  dropping the variables that carry the motion.
+- **It cannot be known at the start.** A dense `D_0` from `X_{t-1} → X_t`, kept fixed,
+  is worse than the tile `d_0` up to +30 min and equal at +60 min (`qv_2m` > 6 km at
+  +10 min: 0.47 with 2.5 km, 0.45 with 5 km, 0.39 with the tile). The fine part of the
+  motion does not persist from one step to the next.
+- **Decision:** resolving motion below the tile scale gains nothing a forecast could
+  use. This confirms dropping P-G4b (2f), and rules out a finer estimator for
+  `--advect` and vector or equivariant variables whose purpose would be to carry finer
+  transport. With the tile `d` from `--advect`, transport is already resolved
+  explicitly. What remains is the evolution of the structures (phase 3).
+
+#### 2i. T0 with directional edge features: can the graph shift once direction is easy?
+
+Section 2e left one explanation for why no graph shifts in T0: a message-passing layer
+can shift only by weighting each message by how far its edge points along `d`, and the
+models did not find this from the raw edge vector and a constant `d` channel. T0-G0d
+hands them that weighting directly.
+
+- **Change (`--directional`, `neural_lam/directional.py`):** for every edge with vector
+  `e` (km, tangent plane) and the displacement `d` at the receiver, three features
+  `[e·d / L², e×d / L², |d| / L]` with `L = max(|e|, ½ median |e| of the edge set)`
+  (the floor handles the zero-length up and down edges). They are embedded by a
+  separate MLP per edge set and added to the static edge embedding of g2m, m2g, the
+  same-level, up and down edges. `d` comes from the `--synthetic_shift` forcing channel
+  (or from `--advect`), as a grid field. On the mesh it is the mean over the g2m edges from
+  interior cells (level 0) and over the up edges (higher levels). Features are
+  computed in float32, outside autocast. +0.37 M parameters (8.2 M → 8.6 M). 5 unit tests
+  in `tests/test_directional.py`.
+- **Run:** `machines/pipeline.l7d23_t0_directional.sh`, T0-G0 settings (`hi_lam`, G0, 2
+  processor layers, seed 11, 1 epoch), 3-step test rollout, scored with
+  `analysis/score_phase2.py synthetic`. Output in `logs/l7d23_phase2/`
+  (`pred_t0-g0d.test3.zarr`, `scores_synthetic_directional.csv`,
+  `score_synthetic_directional.log`). Training 42 min, evaluation 37 min.
+
+**Relative RMSE > 3 km (std ratio) at +10 / +30 min**
+
+| Run | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| T0-G0 | 1.13 (0.62) / 1.12 (0.50) | 1.04 (0.68) / 1.12 (0.54) | 1.13 (0.59) / 1.12 (0.49) |
+| T0-G0s (= T0-G0, second run) | 1.13 (0.61) / 1.12 (0.50) | 1.02 (0.60) / 1.09 (0.47) | 1.14 (0.62) / 1.13 (0.53) |
+| T0-G0d | 1.14 (0.64) / 1.14 (0.53) | 1.03 (0.66) / 1.14 (0.58) | 1.15 (0.64) / 1.14 (0.54) |
+
+**Best multiple `s` of `d`, and RMSE to `X_t` > 3 km moved by `s · k · d` (`s = 0` /
+`s = 1`) at +10 / +30 min**
+
+| Run | `s` | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|---|
+| T0-G0 | 0 everywhere | 0.36 / 0.56, 0.51 / 0.67 | 0.29 / 0.55, 0.38 / 0.64 | 0.30 / 0.41, 0.40 / 0.49 |
+| T0-G0d | 0 everywhere | 0.34 / 0.56, 0.47 / 0.65 | 0.29 / 0.54, 0.36 / 0.65 | 0.25 / 0.40, 0.37 / 0.48 |
+
+Findings:
+
+- **The directional features do not make the model shift.** `s = 0` for every
+  variable and lead: the forecast is still `X_t` smoothed in place, and it is much
+  closer to that than to the target. The error still hardly depends on `|d|`
+  (`qv_2m` at +10 min: 1.09 for 3–5 km, 1.17 for 7–9 km).
+- **The differences to T0-G0 are within the run-to-run noise** measured by T0-G0s
+  (2e). T0-G0d is up to 0.02 worse in relative RMSE above 3 km, keeps up to 0.05 more
+  variance (except `t_2m` at +10 min), and has 1–3 % lower interior RMSE (`u_10m` at +30 min: 0.475 against
+  0.488). That is a slightly better smoother, not a mover.
+- **What this rules out:** at this budget, the obstacle is not that the direction of
+  `d` is hard to read from the edge features. A shift of 3–9 km in one step needs a
+  receiver to pick the value of the sender about `|d|` upstream. With sum aggregation
+  over edges of 0.3–3.8 km and an MLP per edge, that means stacking several sharply
+  weighted hops in the same direction. One epoch of MSE training does not find that
+  solution, because smoothing in place is a much closer local minimum. More epochs,
+  equivariant layers or rotation augmentation are what is left to test inside the
+  learned model.
+- **Decision:** explicit transport (G4, `--advect`) remains the only working way to
+  move structures. No P-run with `--directional`.
+
 **Next for phase 2:**
 
 - P-G4b (a learned correction `δd`) is dropped: even the true displacement gains only
   about 4 % at +60 min. Use `--advect fixed` from now on, unless a later model makes
-  structures change in a way that moves them.
+  structures change in a way that moves them. A finer displacement field does not
+  help either (2h).
 - Longer 4-step fine-tuning of P-G4: done (2g); it gains nothing.
 - Transport is as good as deterministic MSE training can make it. What is left at longer
   leads is the evolution of structures, which phase 3 handles with spread instead of
   damping; P-G4 fine-tuned for 1 epoch with 4 steps (`p2-g4-ar4`) is its starting model.
-- Optional: T0 with an explicit directional input (messages weighted by `edge vector ·
-  d`), to test whether the graph models can shift once the direction is easy to use.
+- T0 with directional edge features (`--directional`): done (2i); the model still
+  does not shift.
 
 ### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
 
