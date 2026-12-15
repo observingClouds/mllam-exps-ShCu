@@ -335,7 +335,7 @@ G4 is not tested in T0, because it executes the shift by construction.
 | `DisplacementEstimator`: FFT cross-correlation per tile on the raster | `neural_lam/warp.py` | G4 | done, tested |
 | `--advect {none,fixed,online}` and the Lagrangian residual | neural-lam `base_graph_model.py` | G4 | done |
 | `--synthetic_shift MIN MAX` target wrapper (`SyntheticShiftDataset`) | neural-lam `weather_dataset.py` | T0 | done |
-| band scores for rollouts | `analysis/` (from `advection_oracle_scales.py`) | all | open |
+| band scores for rollouts, A1, T0 scores | `analysis/score_phase2.py` | all | done |
 
 **`--advect`** (graph models; needs `--num_past_boundary_steps 2`):
 
@@ -393,7 +393,8 @@ python -m neural_lam.train_model $COMMON --graph_names icon_tree123ext_l7_domain
 parallel with the T0 runs T0-G0, T0-G0-pl6, T0-G0s, T0-G1 and T0-G2. `SMOKE=1` runs the
 whole chain in a few minutes. In the smoke run, T0-G2 (`graph_lam`) hit the known
 loader teardown abort after its 5 limited batches; its checkpoint and test evaluation
-were fine.
+were fine. The full run (2026-12-14/15, 13 h on one H100 with the three branches in
+parallel) had no failures; results in 2e.
 
 **Built graphs** (in `data/graph`, not tracked by DVC):
 
@@ -426,6 +427,104 @@ better than the numpy version, most of all for `t_2m`, because the displacement:
 
 Without using the truth, it matches the advection oracle. This makes P-G4 the first run
 to do.
+
+#### 2e. Results of the first wave
+
+Scores from `analysis/score_phase2.py` (every 10th test forecast, 158 forecasts; 49
+overlapping 20 km tiles at least 5 km inside the interior). Predictions, scores and
+tables are in `logs/l7d23_phase2/` (`pred_*.zarr`, `scores_{real,synthetic}.csv`,
+`score_{real,synthetic}.log`). The tiles cover more of the domain than the central
+tiles of section 1.1, so the band scores here are not directly comparable with the
+numbers there; compare against the A1 and persistence rows of the same table.
+
+Note on the losses logged during training: validation (12–19 February) and test
+(1–12 February) are different periods, and the test losses are about 2–3 times lower.
+
+**Real data: RMSE in training std at +10 / +30 / +60 min**
+
+| Run | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| persistence | 0.71 / 0.75 / 0.78 | 0.69 / 0.81 / 0.84 | 0.51 / 0.53 / 0.55 |
+| A1 (`X_t` > 3 km moved by `k · d`, truth-free) | 0.30 / 0.49 / 0.62 | 0.33 / 0.59 / 0.75 | 0.23 / 0.39 / 0.48 |
+| warp (all scales moved by `k · d`) | 0.31 / 0.54 / 0.67 | 0.36 / 0.62 / 0.78 | 0.24 / 0.42 / 0.51 |
+| P-G0 | 0.69 / 0.85 / 1.01 | 0.60 / 0.68 / 0.74 | 0.49 / 0.59 / 0.74 |
+| P-G0, fine-tuned with 4 steps | 0.68 / 0.83 / 0.98 | 0.60 / 0.68 / 0.73 | 0.49 / 0.59 / 0.70 |
+| P-G4 (`--advect online`) | 0.29 / 0.45 / 0.54 | 0.33 / 0.51 / 0.68 | 0.23 / 0.35 / 0.42 |
+| P-G4, fine-tuned with 4 steps | 0.30 / 0.45 / 0.53 | 0.33 / 0.49 / 0.58 | 0.23 / 0.35 / 0.40 |
+
+Restricting to the "known" cells (inflow mask of E0.1, departure point by the mean
+10 m wind inside interior + band) changes these by at most 0.03 up to +60 min.
+
+**Real data: band > 6 km, relative RMSE (std ratio) at +10 / +60 min**
+
+| Run | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| A1 | 0.39 (0.95) / 1.11 (0.95) | 0.46 (0.97) / 1.29 (0.98) | 0.50 (0.94) / 1.26 (0.95) |
+| A1 damped (one factor per lead) | 0.39 / 0.94 | 0.45 / 0.99 | 0.50 / 0.99 |
+| P-G0 | 1.05 (0.52) / 1.13 (0.55) | 1.00 (0.56) / 1.06 (0.39) | 1.05 (0.56) / 1.13 (0.54) |
+| P-G4 | 0.38 (0.91) / 0.93 (0.72) | 0.41 (0.88) / 1.09 (0.86) | 0.49 (0.86) / 1.07 (0.66) |
+| P-G4, fine-tuned | 0.38 (0.90) / 0.92 (0.67) | 0.42 (0.87) / 1.00 (0.53) | 0.49 (0.84) / 1.00 (0.53) |
+
+Findings on real data:
+
+- **P-G0 is worse than persistence** for `qv_2m` and `u_10m` from +30 min. It keeps half
+  of the variance at every scale (std ratio 0.4–0.55) and has no skill above 6 km
+  (relative RMSE ≥ 1). This repeats section 1.1 for the rollout.
+- **Most of P-G4's gain is the warp.** The truth-free A1 alone has 1.6–2.3 times lower
+  RMSE than P-G0 for `qv_2m` and `u_10m`; P-G4's learned correction lowers it by another
+  8–13 % at +30 to +60 min and by almost nothing at +10 min.
+- **The 4-step fine-tuning matters for P-G4's `t_2m`**, although the mean test loss
+  hardly changed (0.761 → 0.764). Without it, the `t_2m` small scales of P-G4 grow over
+  the rollout (std ratio 3–6 km 1.16, < 3 km 1.19 at +60 min). With it, `t_2m` RMSE at
+  +60 min drops from 0.68 to 0.58, better than P-G0 (0.74).
+- **Success criterion of 2c:** at +10 min, the > 6 km band of P-G4 is at A1 for
+  `qv_2m` and `u_10m` and below it for `t_2m`. At +60 min, nothing (A1 included) has
+  skill above 6 km (relative RMSE about 1): the displacement from the initial states
+  does not hold for an hour. Whether online re-estimation from the model's own states
+  keeps it longer is part of A2.
+
+**T0: synthetic shift, relative RMSE > 3 km (std ratio) at +10 / +30 min**
+
+| Run | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| persistence | 1.40 (1.10) / 1.50 (1.10) | 1.25 (1.05) / 1.45 (1.06) | 1.43 (1.11) / 1.51 (1.12) |
+| T0-G0 | 1.13 (0.62) / 1.12 (0.50) | 1.04 (0.68) / 1.12 (0.54) | 1.13 (0.59) / 1.12 (0.49) |
+| T0-G0-pl6 | 1.12 (0.61) / 1.12 (0.49) | 1.02 (0.63) / 1.11 (0.51) | 1.14 (0.62) / 1.14 (0.53) |
+| T0-G0s | 1.13 (0.61) / 1.12 (0.50) | 1.02 (0.60) / 1.09 (0.47) | 1.14 (0.62) / 1.13 (0.53) |
+| T0-G1 | 1.13 (0.60) / 1.11 (0.48) | 1.03 (0.65) / 1.13 (0.54) | 1.13 (0.60) / 1.12 (0.50) |
+| T0-G2 | 1.12 (0.59) / 1.11 (0.47) | 1.02 (0.60) / 1.11 (0.52) | 1.12 (0.57) / 1.11 (0.48) |
+
+A forecast of zero anomaly has relative RMSE 1. The target is reproduced exactly by
+moving `X_t` by `k · d` (checked in the script, max difference 6e-7).
+
+Findings on T0:
+
+- **No graph executes the shift after 1 epoch, although `d` is an input.** All are
+  worse than a zero anomaly above 3 km, with half the variance. The graphs differ by
+  less than 0.03. Their error grows only slightly with the displacement magnitude
+  (`qv_2m` at +10 min: 1.08 for 3–5 km, 1.16 for 7–9 km).
+- **The forecasts are not moved at all.** Fitting the multiple `s` of `d` for which
+  `X_t` > 3 km moved by `s · k · d` is closest to the forecast gives `s = 0` for every
+  run, lead and variable (T0-G2, `qv_2m` at +10 min: a tie between 0 and −1). The models
+  smooth `X_t` in place. Every RMSE curve over `s` has a second, weaker minimum at
+  `s = −1`, which is `X_{t-1}`, the other input state; nothing points towards `s = 1`.
+- The differences in validation loss between the T0 runs (0.53–0.65) come from how well
+  they smooth, not from transport.
+- **Decision (2c):** T0 shows no graph effect, so P-G1, P-G2 and P-G5 are not run.
+  Reach and hops are not what keeps the model from moving structures. A message-passing
+  layer can shift a field only by weighting messages with the projection of the edge
+  vector on `d`; the models could learn this from the edge features, but do not at this
+  budget. Explicit transport (G4) is the way forward.
+
+**Next for phase 2:**
+
+- A2 (how steady is `d`): decides `fixed` against `online`, and whether the long-lead
+  loss of skill above 6 km comes from the displacement or from the structures changing.
+- P-G4b (a learned correction `δd`), only if A2 shows that `d` drifts in a way the
+  model's states can tell.
+- Longer 4-step fine-tuning of P-G4, given what it did for `t_2m`.
+- Optional: T0 with an explicit directional input (messages weighted by `edge vector ·
+  d`), to test whether the graph models can shift once the direction is easy to use.
 
 ### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
 
