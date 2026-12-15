@@ -573,15 +573,40 @@ Findings:
   cold pool below about 10 km is not represented. The estimator's noise is part of
   `d_k − d_0`, so `d` is if anything steadier than measured.
 
+#### 2g. Longer 4-step fine-tune of P-G4
+
+`machines/pipeline.l7d23_phase2_g4_finetune.sh` (6 h on one GPU): starting from the
+1-step P-G4, 3 epochs with 4 steps and a cosine lr from 1e-4 to 1e-5 (`p2-g4-ar4x3`). The
+first fine-tune ran 1 epoch at a constant lr of 1e-4. Both used `--advect online`. Each was
+evaluated on the same 158 test forecasts; the scores are in
+`logs/l7d23_phase2/{scores_real_g4ft.csv,score_real_g4ft.log}`.
+
+| +10 / +30 / +60 min | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| RMSE, 1 epoch | 0.30 / 0.45 / 0.53 | 0.33 / 0.49 / 0.58 | 0.23 / 0.35 / 0.40 |
+| RMSE, 3 epochs | 0.30 / 0.45 / 0.53 | 0.33 / 0.49 / 0.61 | 0.23 / 0.35 / 0.40 |
+| > 6 km rel. RMSE (std ratio) at +60, 1 epoch | 0.92 (0.67) | 1.00 (0.53) | 1.00 (0.53) |
+| > 6 km rel. RMSE (std ratio) at +60, 3 epochs | 0.92 (0.65) | 1.01 (0.59) | 1.01 (0.55) |
+
+Findings:
+
+- **The longer fine-tune gains nothing.** `qv_2m` and `u_10m` change by at most 0.005
+  in RMSE at any lead.
+- **`t_2m` gets worse after 30 min:** RMSE at +60 min rises from 0.58 to 0.61, and the
+  3–6 km relative RMSE from 1.12 to 1.16. The model damps `t_2m` less (std ratio < 3 km at
+  +60 min: 0.43 → 0.53), but the extra detail is not in the right places.
+- The one epoch of 4-step training already gave the whole gain. The 1-epoch model
+  (`p2-g4-ar4`) remains the starting model for phase 3.
+
 **Next for phase 2:**
 
 - P-G4b (a learned correction `δd`) is dropped: even the true displacement gains only
   about 4 % at +60 min. Use `--advect fixed` from now on, unless a later model makes
   structures change in a way that moves them.
-- Longer 4-step fine-tuning of P-G4, given what it did for `t_2m`.
+- Longer 4-step fine-tuning of P-G4: done (2g); it gains nothing.
 - Transport is as good as deterministic MSE training can make it. What is left at longer
   leads is the evolution of structures, which phase 3 handles with spread instead of
-  damping; P-G4 (fine-tuned) is its starting model.
+  damping; P-G4 fine-tuned for 1 epoch with 4 steps (`p2-g4-ar4`) is its starting model.
 - Optional: T0 with an explicit directional input (messages weighted by `edge vector ·
   d`), to test whether the graph models can shift once the direction is easy to use.
 
