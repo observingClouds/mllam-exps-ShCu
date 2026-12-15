@@ -263,7 +263,7 @@ confuse the comparison. The comparison is made per scale band instead.
 | ID | What |
 |---|---|
 | A1 | **Truth-free advection over the rollout:** shift by `k · d` at lead k, using the displacement from `X_{t-1} → X_t`, scales > 3 km, one damping factor per lead (fitted on training data). Leads +10 to +60 min. The reference row of every phase-2 table |
-| A2 | **How steady is `d`?** Compare `d(t+k)` with `d(t)` for k = 1…10. Decides whether G4 can keep `d` from the initial states over a rollout or must re-estimate it each step |
+| A2 | **How steady is `d`?** Compare `d(t+k)` with `d(t)` for k = 1…10. Decides whether G4 can keep `d` from the initial states over a rollout or must re-estimate it each step. Done: 2f |
 
 Both are extensions of `analysis/advection_oracle_scales.py`. A1 needs tiles with
 margins up to 6 × 9 km, so use fewer, central tiles at long leads.
@@ -336,6 +336,7 @@ G4 is not tested in T0, because it executes the shift by construction.
 | `--advect {none,fixed,online}` and the Lagrangian residual | neural-lam `base_graph_model.py` | G4 | done |
 | `--synthetic_shift MIN MAX` target wrapper (`SyntheticShiftDataset`) | neural-lam `weather_dataset.py` | T0 | done |
 | band scores for rollouts, A1, T0 scores | `analysis/score_phase2.py` | all | done |
+| A2: steadiness of `d`, fixed/online/oracle-`d` warps | `analysis/displacement_steadiness.py` | A2 | done |
 
 **`--advect`** (graph models; needs `--num_past_boundary_steps 2`):
 
@@ -479,9 +480,8 @@ Findings on real data:
   +60 min drops from 0.68 to 0.58, better than P-G0 (0.74).
 - **Success criterion of 2c:** at +10 min, the > 6 km band of P-G4 is at A1 for
   `qv_2m` and `u_10m` and below it for `t_2m`. At +60 min, nothing (A1 included) has
-  skill above 6 km (relative RMSE about 1): the displacement from the initial states
-  does not hold for an hour. Whether online re-estimation from the model's own states
-  keeps it longer is part of A2.
+  skill above 6 km (relative RMSE about 1). A2 (2f) shows that this is not because
+  the displacement drifts: even the true displacement at every step keeps little of it.
 
 **T0: synthetic shift, relative RMSE > 3 km (std ratio) at +10 / +30 min**
 
@@ -516,13 +516,72 @@ Findings on T0:
   vector on `d`; the models could learn this from the edge features, but do not at this
   budget. Explicit transport (G4) is the way forward.
 
+#### 2f. A2: how steady is the displacement?
+
+`analysis/displacement_steadiness.py`, on the same 158 test forecasts; output in
+`logs/l7d23_phase2/displacement_steadiness.{csv,log}`. `d_k` is the displacement per
+step that the estimator of `--advect` finds from the truth `X_{t+k-1} → X_{t+k}`; `d_0`
+is the one a forecast knows at its start. RMS `|d_0|` is 5.9 km per 10 min.
+
+**The truth displacement against `d_0`:**
+
+| Lead | +10 | +30 | +60 | +100 min |
+|---|---|---|---|---|
+| median `\|d_k − d_0\|` per cell (km per step) | 0.12 | 0.25 | 0.37 | 0.49 |
+| RMS `\|d_k − d_0\|` / RMS `\|d_0\|` | 0.14 | 0.20 | 0.21 | 0.21 |
+| median position error of keeping `d_0` (km) | 0.1 | 0.5 | 1.4 | 3.0 |
+| p90 position error of keeping `d_0` (km) | 0.4 | 1.5 | 3.2 | 6.1 |
+
+The position error is `|Σ_{j≤k} d_j − k d_0|`. After an hour, a fixed `d_0` puts half
+the cells within 1.4 km of where the true displacement would, small against the > 6 km
+structures. The RMS difference is larger than the median because of a few tiles.
+
+**The displacement used at step k against the truth `d_k`** (RMS vector error, km per
+step): fixed `d_0` 0.80 / 1.19 / 1.22 at +10 / +30 / +60 min; re-estimated online from
+the warp-only chain 0.80 / 0.97 / 1.06; re-estimated online from the P-G4 forecasts (what
+`--advect online` does) 0.80 / 1.00 / 1.07.
+
+**Forecasts made only by moving `X_t` step by step** (band from the boundary data at
+each step, as `--advect`), `qv_2m`:
+
+| Forecast | RMSE +10 / +30 / +60 | > 6 km rel. RMSE (std ratio) +10 / +60 |
+|---|---|---|
+| persistence | 0.71 / 0.75 / 0.78 | 1.29 / 1.40 |
+| warp, fixed `d_0` | 0.31 / 0.49 / 0.59 | 0.39 (0.99) / 1.08 (0.97) |
+| warp, online `d` | 0.31 / 0.49 / 0.59 | 0.39 (0.99) / 1.07 (0.97) |
+| warp, true `d_k` at every step (uses the truth) | 0.30 / 0.48 / 0.57 | 0.39 (1.00) / 1.03 (0.99) |
+| P-G4, fine-tuned | 0.30 / 0.45 / 0.53 | 0.38 (0.90) / 0.92 (0.67) |
+
+`t_2m` and `u_10m` show the same: the true `d_k` lowers the RMSE at +60 min by 0.01–0.02
+against fixed `d_0`, and online and fixed differ by at most 0.01 at every lead.
+
+Findings:
+
+- **`d` is steady over an hour**, and keeping `d_0` costs little. Online re-estimation
+  is a bit closer to the true `d_k` but makes no difference to the forecast. `fixed` is
+  as good as `online` and needs one estimate per rollout instead of one per step.
+- **A better displacement would not keep the skill.** With the true `d_k`, the > 6 km
+  relative RMSE of `qv_2m` at +60 min only goes from 1.08 to 1.03. The loss of skill at
+  long leads comes from the structures changing (cold pools forming, spreading and
+  decaying), not from moving them to the wrong place.
+- **P-G4's learned correction is mostly a damping.** The warps keep the full variance
+  while losing correlation; P-G4 lowers the > 6 km std ratio from 0.90 at +10 min to
+  0.67 at +60 min, the MSE-optimal response to what it cannot predict. Its > 6 km score
+  at +60 min (0.92) is about that of A1 with the fitted damping factor (0.94, 2e).
+- **Caveats:** `d_k` comes from the same estimator (20 km tiles every 5 km, smoothed),
+  so "true `d_k`" is the oracle for motion at tile scale only; the divergent outflow of a
+  cold pool below about 10 km is not represented. The estimator's noise is part of
+  `d_k − d_0`, so `d` is if anything steadier than measured.
+
 **Next for phase 2:**
 
-- A2 (how steady is `d`): decides `fixed` against `online`, and whether the long-lead
-  loss of skill above 6 km comes from the displacement or from the structures changing.
-- P-G4b (a learned correction `δd`), only if A2 shows that `d` drifts in a way the
-  model's states can tell.
+- P-G4b (a learned correction `δd`) is dropped: even the true displacement gains only
+  about 4 % at +60 min. Use `--advect fixed` from now on, unless a later model makes
+  structures change in a way that moves them.
 - Longer 4-step fine-tuning of P-G4, given what it did for `t_2m`.
+- Transport is as good as deterministic MSE training can make it. What is left at longer
+  leads is the evolution of structures, which phase 3 handles with spread instead of
+  damping; P-G4 (fine-tuned) is its starting model.
 - Optional: T0 with an explicit directional input (messages weighted by `edge vector ·
   d`), to test whether the graph models can shift once the direction is easy to use.
 
