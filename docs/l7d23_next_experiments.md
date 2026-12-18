@@ -401,6 +401,7 @@ G4 is not tested in T0, because it executes the shift by construction.
 | band scores for rollouts, A1, T0 scores | `analysis/score_phase2.py` | all | done |
 | A2: steadiness of `d`, fixed/online/oracle-`d` warps | `analysis/displacement_steadiness.py` | A2 | done |
 | `--directional`: along, across and size of `d` per edge, embedded and added to every edge set | neural-lam `directional.py`, `base_graph_model.py`, `base_hi_graph_model.py`, `graph_lam.py` | 2i | done, tested |
+| `equi_hi_lam`: SO(2)-equivariant scalar + vector message passing on the hierarchical mesh, semi-Lagrangian transport blocks (`--equi_transport_levels`, `--equi_transport_fixed_disp`) | neural-lam worktree `neural-lam-equivariant` (branch `feat/equivariant-mp`): `equivariant.py`, `models/equi_hi_lam.py`, `train_model.py` | 2j | done, tested |
 | dense displacement oracle: `D` fitted through the warp on 20–2.5 km control grids | `analysis/dense_displacement_oracle.py` | 2h | done |
 
 **`--advect`** (graph models; needs `--num_past_boundary_steps 2`):
@@ -816,6 +817,122 @@ Findings:
 - **Decision:** explicit transport (G4, `--advect`) remains the only working way to
   move structures. No P-run with `--directional`.
 
+#### 2j. T0 with equivariant vector channels and transport blocks: can the model learn the shift, and can it execute it?
+
+2i rules out the edge features as the obstacle. This section changes the processor
+itself. Every hidden node carries vector channels next to its scalars, and the layers
+are rotation-equivariant, so "move along `d`" is the same operation in every direction.
+A transport block that can move a level by any `d` in one step is added on top. The model
+works on the triangular mesh as it is. Nothing in it needs the raster, so a model
+that shifts here would no longer need the raster warp.
+
+- **Model (`equi_hi_lam`, neural-lam worktree `neural-lam-equivariant`, branch
+  `feat/equivariant-mp`, `neural_lam/equivariant.py`, `neural_lam/models/equi_hi_lam.py`):**
+  the topology of `hi_lam`: g2m, a hierarchical processor with down and up sweeps per
+  layer, then m2g.
+  - **Inputs:** the vector inputs are the wind at `t` and `t − 1` and `d / 5 km`, as
+    complex numbers. Everything else is a scalar, together with `|v|²` of each vector
+    input. No absolute position is an input.
+  - **Messages:** each message is computed in the frame of its edge and rotated back.
+    The edge MLP sees `v·conj(ê)` of the sender and receiver vectors, so it reads
+    "along" and "across" the edge directly. Vectors are mixed by complex-linear maps and
+    normalised by an equivariant `VectorNorm`.
+  - **Outputs:** `u_10m` and `v_10m` come from the vector channels; all other variables
+    come from the scalars.
+  - **Transport block (`--equi_transport_levels`):** a semi-Lagrangian step on one mesh
+    level, applied after the up sweep of every processor layer.
+    - Each node reads 4 departure displacements `D_k`, computed from its vector
+      channels and zero at the start.
+    - It averages its neighbours within 12 km with weights `softmax(−|x_i − x_j − D_k|² / 2σ_k²)`.
+      The width `σ_k` is learned.
+  - **Tests:** 5 unit tests in `tests/test_equivariant.py`: equivariance of the complex
+    linear map, the interaction net and the transport block (learned and fixed `D`),
+    and that the kernel moves a field by `D`.
+- **Runs** (`machines/pipeline.l7d23_t0_equivariant.sh`, T0-G0 settings: G0, 2
+  processor layers, hidden dim 200, 64 vector channels, seed 11, 1 epoch):
+
+  | Run | Transport blocks | Parameters | Training |
+  |---|---|---|---|
+  | T0-E | none | 13.5 M | 64 min |
+  | T0-ET | levels 1 and 2 (1.9 and 3.8 km), after both processor layers, learned `D_k` (initial `σ` 1.0 and 1.9 km) | 14.4 M | 64 min |
+  | T0-ETF | as T0-ET, but `D_k = d` for every head (`--equi_transport_fixed_disp`), only after the last processor layer, so that each level is moved by `d` once | 13.9 M | 34 min |
+
+  Scores (3-step test rollout, 158 forecasts) are in `logs/l7d23_phase2/`
+  (`pred_t0-e{,t,tf}.test3.zarr`, `scores_synthetic_equivariant.csv`,
+  `score_synthetic_equivariant.log`).
+
+**Relative RMSE > 3 km (std ratio) at +10 / +30 min**
+
+| Run | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| T0-G0 | 1.13 (0.62) / 1.12 (0.50) | 1.04 (0.68) / 1.12 (0.54) | 1.13 (0.59) / 1.12 (0.49) |
+| T0-E | 1.08 (0.54) / 1.09 (0.42) | 0.96 (0.56) / 1.09 (0.47) | 0.97 (0.38) / 1.01 (0.22) |
+| T0-ET | 1.08 (0.54) / 1.08 (0.41) | 0.97 (0.60) / 1.11 (0.53) | 0.97 (0.40) / 1.02 (0.25) |
+| T0-ETF | **0.87 (0.76) / 0.95 (0.72)** | **0.44 (0.95) / 0.65 (0.93)** | **0.47 (0.95) / 0.73 (0.94)** |
+
+**Best multiple `s` of `d` (+10 / +20 / +30 min), and RMSE to `X_t` > 3 km moved by
+`s · k · d` (`s = 0` / `s = 1`) at +10 min**
+
+| Run | `s`: `qv_2m` | `s`: `t_2m` | `s`: `u_10m` | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|---|---|---|
+| T0-G0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0.36 / 0.56 | 0.29 / 0.55 | 0.30 / 0.41 |
+| T0-E | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0.42 / 0.54 | 0.34 / 0.51 | 0.28 / 0.31 |
+| T0-ET | −1 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0.45 / 0.55 | 0.32 / 0.51 | 0.28 / 0.31 |
+| T0-ETF | **1 / 0 / 1** | **1 / 1 / 1** | **1 / 1 / 1** | 0.48 / **0.44** | 0.53 / **0.27** | 0.37 / **0.18** |
+
+Interior RMSE (training std) at +10 / +30 min: `qv_2m` 0.56 / 0.66 (T0-G0), 0.54 / 0.63
+(T0-E), 0.55 / 0.67 (T0-ET), 0.44 / 0.54 (T0-ETF); `t_2m` 0.55 / 0.63, 0.51 / 0.62,
+0.51 / 0.64, 0.27 / 0.43; `u_10m` 0.41 / 0.49, 0.31 / 0.33, 0.31 / 0.34, 0.18 / 0.31.
+
+**Learned departure points of T0-ET** (diagnostic,
+`analysis/probe_transport_displacements.py`, run with the T0-ET arguments and `--load saved_models/t0-et/last.ckpt`; `D_k` averaged over the nodes of a level on 8
+test forecasts, mean `|d|` 6.2 km):
+
+| Block | rms `\|D_k\|` (km), 4 heads | mean component of `D_k` along `d` / `\|d\|` |
+|---|---|---|
+| layer 1, level 1 | 6.8 – 12.7 | −0.53 to −0.36 |
+| layer 1, level 2 | 12.7 – 14.4 | −0.52 to +0.69 |
+| layer 2, level 1 | 12.6 – 16.6 | −0.55 to +0.82 |
+| layer 2, level 2 | 16.2 – 23.2 | −0.48 to +0.78 |
+
+Findings:
+
+- **Vector channels alone do not make the model shift.** T0-E has `s = 0` everywhere.
+  Its lower RMSE than T0-G0 (up to 0.16 lower relative RMSE in `u_10m`, 0.04–0.08 in
+  `t_2m` and `qv_2m`) comes from smoothing more: the std ratio of `u_10m` falls to
+  0.22–0.38, and the forecast moves further from the shifted field, not closer to it.
+- **Learned transport blocks do not find the shift either.** T0-ET is within the
+  run-to-run noise of T0-E (2e). Its departure points are 7–23 km rms, against a 6 km
+  shift, and many lie at or beyond the 12 km neighbourhood. Their component along `d`
+  has no consistent sign across heads, and the across component is as large. The
+  blocks have become a non-local mixer. The learned `σ` stayed at its initial
+  value (1.0–1.1 and 1.8–1.9 km).
+- **With `D = d` given, the same block shifts.** T0-ETF has `s = 1` in 8 of 9
+  variable–lead pairs (only `qv_2m` at +20 min stays at 0, by 0.45 against 0.50). It
+  roughly halves the relative RMSE above 3 km in `t_2m` and `u_10m` and keeps 93–95 % of their variance. The
+  learned kernels became sharper (`σ` 0.82–0.84 km on level 1, 1.49–1.57 km on level
+  2), as a sharper interpolation should. So neither the vector processor nor the grid
+  path prevents moving structures: the processor carries a shifted mesh state through
+  m2g, and the model learns to use it in one epoch. **The obstacle in T0 was always to
+  find `D`, not to execute it.**
+- **What T0-ETF does not do perfectly:**
+  - `qv_2m` gains least: relative RMSE 0.87–0.95 and a std ratio of 0.72–0.76.
+  - In all variables the error grows with lead (`t_2m` RMSE to the target 0.27 / 0.35 /
+    0.41). Each step interpolates on the 1.9 and 3.8 km levels with a Gaussian
+    kernel, so the moved field is smoothed again at every step. The raster warp
+    interpolates at 0.35 km.
+- **Answer to "does equivariant transport make the warp unnecessary?":** only if `D`
+  comes from outside the learned weights. Learned from the vector channels by MSE
+  training, it does not converge to the displacement, even in a task where
+  the displacement is an input. Given `D`, the transport block does the warp's job on
+  the mesh, without the raster. This is the mesh-native alternative to `--advect`.
+- **Decision:** keep `--advect` (P-G4) as the transport of the real-data model. The
+  candidate to replace the raster is a transport block whose `D` is set from the
+  estimated displacement (the FFT `DisplacementEstimator`, as in `--advect fixed`). It
+  needs a real-data run, P-ETF against P-G4. It is worth running only if the
+  smoothing loss of the mesh interpolation, seen in `qv_2m`, stays below what P-G4
+  loses on the raster.
+
 **Next for phase 2:**
 
 - P-G4b (a learned correction `δd`) is dropped: even the true displacement gains only
@@ -828,6 +945,10 @@ Findings:
   damping; P-G4 fine-tuned for 1 epoch with 4 steps (`p2-g4-ar4`) is its starting model.
 - T0 with directional edge features (`--directional`): done (2i); the model still
   does not shift.
+- Equivariant vector-channel message passing (`equi_hi_lam`): done (2j). It does
+  not learn the shift, with or without transport blocks. A transport block given
+  `D = d` shifts (T0-ETF, `s = 1`). Optional: P-ETF on real data, with `D` from
+  the displacement estimator, against P-G4.
 
 ### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
 
