@@ -402,6 +402,7 @@ G4 is not tested in T0, because it executes the shift by construction.
 | A2: steadiness of `d`, fixed/online/oracle-`d` warps | `analysis/displacement_steadiness.py` | A2 | done |
 | `--directional`: along, across and size of `d` per edge, embedded and added to every edge set | neural-lam `directional.py`, `base_graph_model.py`, `base_hi_graph_model.py`, `graph_lam.py` | 2i | done, tested |
 | `equi_hi_lam`: SO(2)-equivariant scalar + vector message passing on the hierarchical mesh, semi-Lagrangian transport blocks (`--equi_transport_levels`, `--equi_transport_fixed_disp`) | neural-lam worktree `neural-lam-equivariant` (branch `feat/equivariant-mp`): `equivariant.py`, `models/equi_hi_lam.py`, `train_model.py` | 2j | done, tested |
+| `--equi_no_warp`: with `--advect`, estimated displacement as input and transport `D` (per mesh node), no warp | neural-lam branch `feat/equivariant-mp`: `equivariant.py` (`mesh_displacements`), `models/equi_hi_lam.py`, `train_model.py` | 2k | done, tested |
 | dense displacement oracle: `D` fitted through the warp on 20–2.5 km control grids | `analysis/dense_displacement_oracle.py` | 2h | done |
 
 **`--advect`** (graph models; needs `--num_past_boundary_steps 2`):
@@ -933,6 +934,80 @@ Findings:
   smoothing loss of the mesh interpolation, seen in `qv_2m`, stays below what P-G4
   loses on the raster.
 
+#### 2k. P-ETF: transport on the mesh with the estimated displacement, against P-G4
+
+2j showed that a transport block shifts when it is given `D`. P-ETF gives it the
+displacement that P-G4 warps with, on real data, and drops the raster warp.
+
+- **Model:** `equi_hi_lam` as T0-ETF (G0, 2 processor layers, hidden dim 200, 64
+  vector channels, transport blocks on levels 1 and 2 after the last processor layer).
+  - **Displacement:** estimated at every step from `X_{t−1}`, `X_t` by the same FFT
+    estimator as P-G4 (`--advect online`).
+  - **No warp (`--equi_no_warp`):** `X_t` is not warped. The displacement is a vector input
+    and the departure displacement of every transport head. A mesh node takes the mean of
+    the displacements of its g2m senders (level 0) and of its up senders (higher levels).
+    The model predicts the tendency relative to `X_t`.
+  - **Where the raster is still used:** only inside the displacement estimator.
+  - **Parameters:** 13.9 M (P-G4: 8.2 M).
+- **Training:** the P-G4 recipe (`machines/pipeline.l7d23_phase2_etf.sh`): 6 epochs with
+  1 step (2 h 35 min), then 1 epoch with 4 steps (`p2-etf-ar4`, 1 h 43 min). Each is
+  evaluated on 6-step test rollouts (43 min each) and scored with
+  `analysis/score_phase2.py real` (`scores_real_etf.csv`, `score_real_etf.log`, 158
+  forecasts).
+
+**Interior RMSE (training std) at +10 / +30 / +60 min**
+
+| Run | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| P-G4 | 0.29 / 0.45 / 0.54 | 0.33 / 0.51 / 0.68 | 0.23 / 0.35 / 0.42 |
+| P-G4-ar4 | 0.30 / 0.45 / **0.53** | 0.33 / 0.49 / 0.58 | 0.23 / 0.35 / 0.40 |
+| P-ETF | **0.27** / 0.45 / 0.59 | **0.24** / 0.40 / 0.54 | **0.16** / 0.28 / 0.39 |
+| P-ETF-ar4 | 0.29 / **0.43** / 0.55 | 0.25 / **0.38** / **0.52** | 0.17 / **0.28** / **0.36** |
+
+**Relative RMSE > 3 km (std ratio) at +10 / +60 min**
+
+| Run | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| P-G4 | 0.45 (0.90) / 0.98 (0.68) | 0.49 (0.87) / 1.16 (0.90) | 0.54 (0.85) / 1.09 (0.63) |
+| P-G4-ar4 | 0.45 (0.89) / 0.97 (0.64) | 0.50 (0.86) / 1.02 (0.53) | 0.55 (0.83) / 1.02 (0.51) |
+| P-ETF | 0.40 (0.91) / 1.03 (0.83) | 0.34 (0.93) / 0.93 (0.70) | 0.37 (0.92) / 1.00 (0.74) |
+| P-ETF-ar4 | 0.43 (0.84) / 0.94 (0.67) | 0.37 (0.89) / 0.89 (0.53) | 0.39 (0.86) / 0.92 (0.56) |
+
+Findings:
+
+- **P-ETF-ar4 beats P-G4-ar4 in `t_2m` and `u_10m` at every lead** (at +10 min the
+  1-step P-ETF is lower still). Its interior RMSE is 24 / 22 / 11 % lower in `t_2m` and
+  27 / 21 / 10 % lower in `u_10m` (+10 / +30 / +60 min). Above 3 km it is the first
+  model with a relative RMSE below 1 at +60 min in all three variables.
+- **`qv_2m`: better structures, worse tile means at long leads.** The interior RMSE of
+  P-ETF-ar4 is lower than that of P-G4-ar4 up to +40 min (0.478 against 0.485), but 0.02
+  higher at +60 min (0.549 against 0.529). Within the 20 km tiles it stays better at
+  +60 min in every band (relative RMSE 0.91 against 0.92 above 6 km, 1.03 against 1.09
+  for 3–6 km, 1.04 against 1.06 below 3 km). The extra error is therefore in the
+  tile means, a drift of the larger scales, and not a loss of structure from
+  interpolating on the mesh. The cause is not known.
+- **P-ETF-ar4 is smoother at small scales:** its `qv_2m` std ratio for 3–6 km is 0.68 / 0.47
+  at +10 / +60 min, against 0.87 / 0.53 for P-G4-ar4. Part of its lower error there is
+  damping.
+- **The 4-step fine-tuning acts as for P-G4.** It lowers the error from +30 min on, at the
+  cost of variance (std ratio > 3 km at +60 min: 0.53–0.67, as P-G4-ar4).
+- **The comparison is confounded.** P-ETF changes two things at once: the
+  equivariant processor with vector wind, and mesh transport instead of the warp. T0-E
+  (2j) showed that the equivariant processor alone lowers the `u_10m` error a lot. So part of the gain,
+  especially in `u_10m`, may not come from the transport. Two runs would separate the
+  effects (same recipe, about 6 h each):
+  - **P-EW:** `equi_hi_lam` with the raster warp (`--advect online` without
+    `--equi_no_warp`, no transport blocks), the equivariant processor with P-G4's
+    transport;
+  - **P-E:** `equi_hi_lam` without displacement or transport, the equivariant processor
+    alone.
+- **Decision:** a model without the raster warp can match or beat P-G4, so the warp is
+  not required; the raster remains only in the displacement estimator. Which of the two
+  changes causes the gain stays open until P-EW and P-E have run. All of this is one seed
+  per model. P-ETF-ar4 is the candidate start for phase 3, but its cold-pool metrics
+  (`analysis/coldpool_metrics.py`) have not been computed, and its `qv_2m` drift needs a
+  look first.
+
 **Next for phase 2:**
 
 - P-G4b (a learned correction `δd`) is dropped: even the true displacement gains only
@@ -947,8 +1022,10 @@ Findings:
   does not shift.
 - Equivariant vector-channel message passing (`equi_hi_lam`): done (2j). It does
   not learn the shift, with or without transport blocks. A transport block given
-  `D = d` shifts (T0-ETF, `s = 1`). Optional: P-ETF on real data, with `D` from
-  the displacement estimator, against P-G4.
+  `D = d` shifts (T0-ETF, `s = 1`).
+- P-ETF (mesh transport with the estimated displacement, no warp): done (2k). It is
+  better than P-G4 in `t_2m` and `u_10m`, and in `qv_2m` up to +40 min. Next: P-EW
+  and P-E, to separate the processor from the transport.
 
 ### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
 
