@@ -1008,6 +1008,69 @@ Findings:
   (`analysis/coldpool_metrics.py`) have not been computed, and its `qv_2m` drift needs a
   look first.
 
+#### 2l. P-EW and P-E: processor or transport?
+
+P-ETF (2k) changed the processor and the transport at once. Two controls separate them,
+both `equi_hi_lam` on G0 with the P-G4 recipe (`machines/pipeline.l7d23_phase2_equi_controls.sh`,
+13.5 M parameters, run in parallel; training 3 h 45 min + 2 h 45 min each):
+
+- **P-EW:** the equivariant processor with P-G4's raster warp (`--advect online`), no
+  transport blocks.
+- **P-E:** the equivariant processor alone: no displacement, no warp, no transport.
+
+Scores: `scores_real_equi_controls.csv`, `score_real_equi_controls.log` (158 forecasts).
+
+**Interior RMSE (training std) at +10 / +30 / +60 min, after 4-step fine-tuning**
+
+| Run | Processor | Transport | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|---|---|
+| P-G0 (1 step) | `hi_lam` | none | 0.69 / 0.85 / 1.01 | 0.60 / 0.68 / 0.74 | 0.49 / 0.59 / 0.74 |
+| P-G4-ar4 | `hi_lam` | raster warp | 0.30 / 0.45 / 0.53 | 0.33 / 0.49 / 0.58 | 0.23 / 0.35 / 0.40 |
+| P-E-ar4 | equivariant | none | 0.31 / 0.45 / 0.57 | 0.27 / 0.40 / 0.53 | 0.18 / 0.28 / 0.37 |
+| P-ETF-ar4 | equivariant | mesh blocks, estimated `D` | 0.29 / 0.43 / 0.55 | 0.25 / 0.38 / 0.52 | 0.17 / 0.28 / 0.36 |
+| P-EW-ar4 | equivariant | raster warp | **0.25 / 0.41 / 0.52** | **0.21 / 0.35 / 0.47** | **0.16 / 0.27 / 0.36** |
+
+**Relative RMSE > 3 km (std ratio) at +10 / +60 min, after 4-step fine-tuning**
+
+| Run | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| P-G4-ar4 | 0.45 (0.89) / 0.97 (0.64) | 0.50 (0.86) / 1.02 (0.53) | 0.55 (0.83) / 1.02 (0.51) |
+| P-E-ar4 | 0.47 (0.81) / 0.95 (0.63) | 0.42 (0.87) / 0.91 (0.56) | 0.43 (0.84) / 0.96 (0.58) |
+| P-ETF-ar4 | 0.43 (0.84) / 0.94 (0.67) | 0.37 (0.89) / 0.89 (0.53) | 0.39 (0.86) / 0.92 (0.56) |
+| P-EW-ar4 | **0.37** (0.91) / **0.91** (0.68) | **0.29** (0.97) / **0.85** (0.67) | **0.37** (0.87) / **0.90** (0.56) |
+
+The 1-step models rank the same way: P-EW is ahead of P-ETF and P-E at every lead and
+in every variable.
+
+Findings:
+
+- **Most of P-ETF's gain over P-G4 in `t_2m` and `u_10m` comes from the processor.** P-E,
+  with no displacement at all, is 17 / 18 / 9 % below P-G4-ar4 in `t_2m` and 22 / 18 / 8 %
+  in `u_10m` (+10 / +30 / +60 min). In `qv_2m` it is level up to +30 min and 8 % worse at
+  +60 min.
+- **Given the same processor, the raster warp is the better transport.** P-EW-ar4 beats
+  P-ETF-ar4 in every variable and lead, most at short leads (`t_2m` 0.21 against 0.25 at
+  +10 min, `qv_2m` 0.25 against 0.29). It keeps more variance at scales above 3 km. At
+  +60 min the transport adds, over P-E-ar4: in `t_2m` 0.014 (mesh) and 0.060 (warp);
+  in `qv_2m` 0.020 and 0.050.
+- **P-EW-ar4 is the best phase-2 model** in all three variables at every lead. Against
+  P-G4-ar4, its interior RMSE is 16 / 10 / 2 % lower in `qv_2m`, 37 / 29 / 19 % in `t_2m`
+  and 32 / 24 / 12 % in `u_10m`.
+- **P-E moves structures on real data, which no model did in T0.** Its error is far below
+  P-G0's (`t_2m` 0.26 against 0.60 at +10 min, both 1-step models), so it must carry
+  structures downstream without being given a displacement. That it learns this here but
+  not in T0 fits the training wind: real flow comes from 61–113°, a nearly fixed
+  direction, while T0 draws a uniform direction. This is a hypothesis; a check would
+  score P-E against `X_t` moved by `s · d` on the real test set, as for T0.
+- **Caveats:** one seed per model. `equi_hi_lam` has 13.5–13.9 M parameters against
+  8.2 M for `hi_lam`, so part of the processor gain may be capacity. The 6-epoch budget
+  is the same for all.
+- **Decision (replaces the decision of 2k):** keep the raster warp. Use the equivariant
+  processor. P-EW-ar4 is the starting model for phase 3, once its cold-pool metrics
+  (`analysis/coldpool_metrics.py`) have been computed. The mesh transport blocks are not
+  needed. A transport that does not depend on the raster stays possible but costs
+  skill, mainly at short leads.
+
 **Next for phase 2:**
 
 - P-G4b (a learned correction `δd`) is dropped: even the true displacement gains only
@@ -1024,8 +1087,11 @@ Findings:
   not learn the shift, with or without transport blocks. A transport block given
   `D = d` shifts (T0-ETF, `s = 1`).
 - P-ETF (mesh transport with the estimated displacement, no warp): done (2k). It is
-  better than P-G4 in `t_2m` and `u_10m`, and in `qv_2m` up to +40 min. Next: P-EW
-  and P-E, to separate the processor from the transport.
+  better than P-G4 in `t_2m` and `u_10m`, and in `qv_2m` up to +40 min.
+- P-EW and P-E: done (2l). The gain comes mostly from the equivariant processor; with
+  it, the raster warp beats the mesh transport. P-EW-ar4 (equivariant processor with the
+  warp) is the best phase-2 model and the candidate start for phase 3, after its
+  cold-pool metrics.
 
 ### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
 
