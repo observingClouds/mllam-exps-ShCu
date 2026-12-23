@@ -1071,6 +1071,88 @@ Findings:
   needed. A transport that does not depend on the raster stays possible but costs
   skill, mainly at short leads.
 
+#### 2m. Does P-E move structures, and what happens to the cold pools?
+
+Two checks after 2l.
+
+- **Movement on real data:** `analysis/score_phase2.py real` now also fits, for every run
+  and for the truth, the multiple `s` of `d` for which `X_t` > 3 km moved by `s · k · d`
+  is closest to the field (known cells, `s` from −1 to 2 in steps of 0.25). Here `d` is
+  the displacement estimated from `X_{t−1}` → `X_t`, as for A1. Output:
+  `scores_real_shift.{csv,log}` (158 forecasts).
+- **Cold pools, spectra and fronts:** `analysis/coldpool_metrics.py` (E0.3–E0.5, 2b) on
+  P-G0, P-G4, P-G4-ar4, P-ETF-ar4, P-E-ar4, P-EW and P-EW-ar4. Output:
+  `coldpool_metrics_equi.{csv,log}`.
+
+**Best `s`, and RMSE to `X_t` > 3 km moved by `s · k · d` (`s = 0` / `s = 1`) at +10 / +60 min, `t_2m`**
+
+| Field | Best `s` (all variables, all leads) | +10 min | +60 min |
+|---|---|---|---|
+| truth | 1 | 0.66 / 0.33 | 0.82 / 0.74 |
+| P-G0 | 0 | 0.33 / 0.55 | 0.57 / 0.70 |
+| P-G4-ar4 | 1 | 0.57 / 0.14 | 0.66 / 0.49 |
+| P-E | 1 | 0.59 / 0.31 | 0.70 / 0.67 |
+| P-E-ar4 | 1 | 0.54 / 0.30 | 0.64 / 0.62 |
+| P-EW-ar4 | 1 | 0.63 / 0.26 | 0.71 / 0.58 |
+
+**Cold pools (`t_2m` anomaly < −0.5 K) at +10 / +30 / +60 min**
+
+| Run | Objects per 1000 km² | Mean area (km²) | Births per h per 1000 km² | Hit rate | False-alarm ratio |
+|---|---|---|---|---|---|
+| truth | 1.73 / 1.67 / 1.72 | 11.2 / 11.3 / 10.9 | 3.30 / 2.99 / 3.11 | – | – |
+| P-G4 | 1.72 / 2.83 / 3.08 | 7.9 / 5.0 / 5.6 | 2.18 / 6.77 / 3.27 | 0.42 / 0.18 / 0.07 | 0.40 / 0.77 / 0.92 |
+| P-G4-ar4 | 1.44 / 0.92 / 0.29 | 9.0 / 5.1 / 4.4 | 1.04 / 0.47 / 0.35 | 0.39 / 0.08 / 0.01 | 0.41 / 0.67 / 0.86 |
+| P-ETF-ar4 | 1.22 / 0.52 / 0.12 | 10.4 / 10.6 / 8.6 | 1.91 / 0.58 / 0.23 | 0.49 / 0.18 / 0.03 | 0.24 / 0.40 / 0.52 |
+| P-E-ar4 | 1.07 / 0.54 / 0.17 | 10.5 / 11.1 / 8.9 | 1.40 / 0.65 / 0.31 | 0.43 / 0.16 / 0.03 | 0.25 / 0.49 / 0.63 |
+| P-EW | 1.49 / 0.88 / 0.40 | 11.9 / 12.7 / 11.1 | 2.53 / 0.99 / 0.64 | **0.66 / 0.30 / 0.08** | 0.27 / 0.50 / 0.68 |
+| P-EW-ar4 | 1.40 / 0.86 / 0.32 | 11.5 / 12.1 / 9.9 | 2.22 / 1.02 / 0.40 | 0.61 / 0.30 / 0.07 | 0.26 / 0.47 / 0.60 |
+
+Strong cold pools (< −1 K) per 1000 km² at +10 / +30 / +60 min: truth 0.42 / 0.39 / 0.40,
+P-G4-ar4 0.14 / 0.01 / 0.00, P-EW-ar4 0.25 / 0.07 / 0.01, P-EW 0.26 / 0.10 / 0.04.
+
+**`t_2m` spectral ratio forecast / truth at +10 / +60 min**
+
+| Run | 1–2 km | 2–4 km | 4–8 km | 16–40 km |
+|---|---|---|---|---|
+| P-G4-ar4 | 0.53 / 0.09 | 0.70 / 0.25 | 0.71 / 0.26 | 0.78 / 0.28 |
+| P-E-ar4 | 0.41 / 0.18 | 0.33 / 0.14 | 0.53 / 0.16 | 0.86 / 0.39 |
+| P-EW-ar4 | 0.39 / 0.04 | 0.49 / 0.10 | 0.72 / 0.19 | 1.02 / 0.56 |
+
+Findings:
+
+- **P-E moves structures by the estimated displacement without being given it.** Its best
+  `s` is 1 in every variable and lead, as for the truth and the warp models, and its
+  distance to the field moved by `s = 1` is close to the truth's own (`t_2m` 0.31
+  against 0.33 at +10 min). P-G0 (`hi_lam`, no warp) stays at `s = 0`. So on real
+  data the equivariant processor learns the transport that `hi_lam` could not, and that
+  no model learned in T0. This is consistent with the hypothesis of 2l (a nearly fixed
+  wind direction), but does not prove it.
+- **The equivariant models keep cold pools in the right places but still lose them.**
+  P-EW and P-EW-ar4 have the highest hit rate (0.61–0.66 at +10 min, 0.30 at +30 min,
+  against 0.39 and 0.08 for P-G4-ar4). Their false-alarm ratio is lower, and the mean
+  object area stays at the truth's (10–12 km², P-G4-ar4: 4–9 km²). The object count
+  still falls to a fifth of the truth's by +60 min (P-EW-ar4 0.32 against 1.72).
+  Births fall from two thirds of the truth's at +10 min to an eighth at +60 min, and
+  strong cold pools are almost gone by +30 min.
+- **Without the warp, cold pools are lost faster:** P-E-ar4 and P-ETF-ar4 have fewer objects
+  and lower hit rates than P-EW-ar4 at every lead. The transport on the mesh does not
+  bring back what the raster warp keeps.
+- **The 4-step fine-tuning costs cold pools here too.** P-EW has more objects, larger
+  ones, more births at +10 and +60 min and more strong cold pools than P-EW-ar4, at a slightly
+  higher false-alarm ratio, while P-EW-ar4 has the lower RMSE (2l). P-G4's 1-step model makes
+  too many objects in the wrong places (births 6.8 at +30 min); P-EW's does not.
+- **Spectra:** the equivariant models keep the large scales (16–40 km) much longer
+  (P-EW-ar4 0.56 at +60 min against 0.28) but damp 1–4 km more than P-G4-ar4.
+- **Artefact in the wind of all equivariant models:** the `u_10m` spectral ratio at
+  0.5–1 km is 3.0–4.3 at +10 min (P-G4-ar4: 0.9). It stays at 4.3–4.5 for P-E-ar4 to
+  +60 min and falls to 1.0 for P-EW-ar4. The vector output has excess variance at the
+  grid scale. It does not show in the RMSE but needs fixing before phase 3, for
+  example by smoothing in the decoder or a small-scale penalty on the wind.
+- **Decision:** P-EW-ar4 stays the starting model for phase 3. P-EW (1 step) is the
+  alternative if cold-pool structure is valued above RMSE. The grid-scale wind noise
+  is the first thing to fix. Phase 3 has to provide the births and the strong cold pools
+  that all deterministic models lose.
+
 **Next for phase 2:**
 
 - P-G4b (a learned correction `δd`) is dropped: even the true displacement gains only
@@ -1090,8 +1172,11 @@ Findings:
   better than P-G4 in `t_2m` and `u_10m`, and in `qv_2m` up to +40 min.
 - P-EW and P-E: done (2l). The gain comes mostly from the equivariant processor; with
   it, the raster warp beats the mesh transport. P-EW-ar4 (equivariant processor with the
-  warp) is the best phase-2 model and the candidate start for phase 3, after its
-  cold-pool metrics.
+  warp) is the best phase-2 model and the candidate start for phase 3.
+- Movement check and cold pools of the equivariant models: done (2m). P-E shifts by the
+  estimated displacement on real data. P-EW-ar4 keeps cold pools in place better than
+  P-G4-ar4 but still loses most within an hour. Open: grid-scale noise in the
+  equivariant wind output (`u_10m` spectral ratio 3.0–4.3 at 0.5–1 km, +10 min).
 
 ### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
 

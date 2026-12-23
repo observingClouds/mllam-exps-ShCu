@@ -31,9 +31,12 @@ Scores, in units of the training std of each variable:
   RMSE = RMSE / std of the truth's band, and std ratio = std(forecast band) / std(truth
   band), each pooled over all tiles and forecasts. Synthetic: only tiles whose cells are
   all "known" at that lead, and no < 3 km band (the target has none).
-- Synthetic only: the multiple s of d (in SHIFT_S) for which X_t > 3 km moved by s * k * d
-  is closest (RMSE, known cells) to the forecast: s = 1 means the model executes the
-  shift, s = 0 that it smooths in place. Also checks that s = 1 reproduces the target.
+- The multiple s of d (in SHIFT_S) for which X_t > 3 km moved by s * k * d is closest
+  (RMSE, known cells) to the forecast: s = 1 means the model executes the shift, s = 0
+  that it smooths in place. Synthetic: d is the known shift, and s = 1 is checked to
+  reproduce the target. Real: d is the displacement estimated from X_{t-1} -> X_t (as
+  for A1), and the truth gets the same fit (row "truth"), as the reference for how far
+  structures really move by k * d.
 
 Writes a CSV with all scores (--out) and prints the tables.
 
@@ -64,7 +67,7 @@ ALLVARS = list(dict.fromkeys(VARS + EST_VARS))
 BANDS = ["> 6 km", "3-6 km", "< 3 km", "> 3 km"]
 TILE_KM, MARGIN_KM, STEP_S = 20.0, 5.0, 600.0
 D_BINS = [3.0, 5.0, 7.0, 9.0]  # km per step, synthetic displacement magnitude
-SHIFT_S = np.arange(-1.0, 2.01, 0.25)  # synthetic: multiples s of d fitted to the forecasts
+SHIFT_S = np.arange(-1.0, 2.01, 0.25)  # multiples s of d fitted to the forecasts
 
 p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 p.add_argument("mode", choices=["real", "synthetic"])
@@ -221,6 +224,10 @@ with torch.no_grad():
             r_raw = full.to_raster(x0[..., iv])
             r_low = full.lowpass(r_raw, 3.0)
             here = x0[:, :n_int, iv]
+            # X_t > 3 km moved by s * k * d, for each s in SHIFT_S (shift fit)
+            cand = torch.stack([
+                torch.cat([full.warp_raster(r_low, sc * k * disp)[0] for k in leads])
+                for sc in SHIFT_S])  # (S, L, N, V)
             refs = {
                 "persistence": here[0].expand(L, -1, -1),
                 "A1": torch.cat([full.warp_raster(r_low, k * disp)[0] for k in leads]),
@@ -253,18 +260,24 @@ with torch.no_grad():
             refs = {"persistence": x0[None].expand(L, -1, -1)}
             dbin = int(np.clip(np.digitize(d_mag[-1], D_BINS) - 1, 0, len(D_BINS) - 2))
         tb = bands(truth)
+
+        def shift_fit(n, f):  # which shift explains the field, known cells
+            kn = known.float()[None, :, :, None]
+            se = (((f[None] - cand) ** 2) * kn).sum(2) / kn.sum(2)  # (S, L, V)
+            for js in range(len(SHIFT_S)):
+                for k in range(L):
+                    for j, v in enumerate(VARS):
+                        add((n, int(leads[k]), v, f"shift|{js}"), se[js, k, j])
+
+        if args.mode == "real":
+            shift_fit("truth", truth)
+            add(("truth", 0, "", "n"), 1)
         for n, f in refs.items():
             score(n, f, truth, tb, known, tmask, dbin)
         for n in names:
             f = load_pred(n, s)
             score(n, f, truth, tb, known, tmask, dbin)
-            if args.mode == "synthetic":  # which shift explains the forecast, known cells
-                kn = known.float()[None, :, :, None]
-                se = (((f[None] - cand) ** 2) * kn).sum(2) / kn.sum(2)  # (S, L, V)
-                for js in range(len(SHIFT_S)):
-                    for k in range(L):
-                        for j, v in enumerate(VARS):
-                            add((n, int(leads[k]), v, f"shift|{js}"), se[js, k, j])
+            shift_fit(n, f)
         if (i + 1) % 10 == 0 or i + 1 == len(starts):
             el = time.perf_counter() - t0
             print(f"  {i + 1}/{len(starts)} forecasts, {el / (i + 1):.1f} s each", flush=True)
@@ -277,7 +290,7 @@ for n in runs:
     for k in leads:
         for v in VARS:
             key = (n, int(k), v)
-            for msk in ("all", "known"):
+            for msk in ("all", "known") if key + ("se_all",) in acc else ():
                 rows.append((n, k * 10, v, "rmse", msk, np.sqrt(acc[key + (f"se_{msk}",)] / nf)))
             groups = [(b, b) for b in BANDS] + [(f"d{q}", f"|d| {D_BINS[q]:g}-{D_BINS[q + 1]:g} km")
                                                 for q in range(len(D_BINS) - 1)]
@@ -313,7 +326,7 @@ dm = np.array(d_mag)
 print(f"\n{args.mode}: {len(starts)} forecasts, {len(tiles)} tiles; "
       f"{'median |d| per forecast' if args.mode == 'real' else '|d|'} (km / 10 min): "
       f"median {np.median(dm):.1f}, p10 {np.percentile(dm, 10):.1f}, p90 {np.percentile(dm, 90):.1f}")
-order_runs = list(dict.fromkeys(["persistence", "A1", "A1 damped", "warp"] + names))
+order_runs = list(dict.fromkeys(["persistence", "A1", "A1 damped", "warp", "truth"] + names))
 order_runs = [r for r in order_runs if r in set(df.run)]
 show = [10, 30, 60] if L >= 6 else list(leads * 10)
 pd.set_option("display.width", 200)
@@ -337,7 +350,8 @@ for b in ([b for b in BANDS if b != "< 3 km"] if args.mode == "synthetic" else B
 if args.mode == "synthetic":
     dl = [f"|d| {D_BINS[q]:g}-{D_BINS[q + 1]:g} km" for q in range(len(D_BINS) - 1)]
     table("rel_rmse", dl, "relative RMSE > 3 km by displacement magnitude")
-    table("best_s", ["known"], "best multiple s of the displacement: the forecast is closest "
-          "to X_t > 3 km moved by s * k * d (1: the target, 0: smoothed in place)")
-    table("shift_rmse", ["s=+0.00", "s=+1.00"], "RMSE to X_t > 3 km moved by s * k * d, s = 0 and 1")
+table("best_s", ["known"], "best multiple s of the displacement: the forecast is closest "
+      "to X_t > 3 km moved by s * k * d (synthetic 1: the target; 0: smoothed in place)")
+table("shift_rmse", ["s=+0.00", "s=+0.50", "s=+1.00"],
+      "RMSE to X_t > 3 km moved by s * k * d, s = 0, 0.5 and 1")
 print(f"\nwritten {out_csv}")
