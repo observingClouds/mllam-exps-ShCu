@@ -17,7 +17,8 @@ The output has the same files and layout as neural_lam.build_triangular_graph
 - g2m: radius query as in neural-lam (g2m_radius / g2m_radius_boundary times the
   longest edge of the finest level), interior and boundary grid points;
 - m2g: each interior cell receives the three corners of the finest-level
-  triangle it lies in (its ancestor in the tree, so no point-in-triangle search).
+  triangle it lies in (its ancestor in the tree, so no point-in-triangle search),
+  or with --m2g_knn K its K nearest finest-level mesh nodes.
 
 Options for longer-range mesh edges (docs/l7d23_next_experiments.md, phase 2):
 
@@ -187,6 +188,9 @@ def main(input_args=None):
     ap.add_argument("--flat-multimesh", action="store_true",
                     help="save a single-level multimesh for graph_lam: finest-level nodes with "
                          "the same-level edges of all levels")
+    ap.add_argument("--m2g_knn", type=int, default=0, metavar="K",
+                    help="m2g: each interior cell receives its K nearest finest-level mesh nodes "
+                         "instead of the 3 corners of its triangle (a wider decoder stencil)")
     ap.add_argument("--graph_name", required=True)
     ap.add_argument("--save_dir", default="data/graph")
     args = ap.parse_args(input_args)
@@ -405,8 +409,18 @@ def main(input_args=None):
     assert (co.cells >= starts[face]).all() and (co.cells < stops[face]).all(), "cell outside its triangle"
     corners = finest["faces"][face]  # (num_interior, 3), canonical mesh indices
     corners = np.sort(corners, axis=1)
-    m2g = np.stack([corners.reshape(-1), np.repeat(np.arange(num_interior), 3)])
-    print(f"m2g: {m2g.shape[1]} edges (3 per interior cell)")
+    if args.m2g_knn:
+        # the K nearest finest-level nodes (the 3 corners and the next rings), nearest first
+        from scipy.spatial import cKDTree
+        k = args.m2g_knn
+        _, nn = cKDTree(fx).query(gutils.node_lat_lon_to_cart(interior_lat_lon), k=k)
+        has_corners = np.array([np.isin(c, n).all() for c, n in zip(corners, nn)])
+        print(f"m2g: {k} nearest mesh nodes; cells whose 3 corners are among them: "
+              f"{has_corners.mean():.4f}")
+        m2g = np.stack([nn.reshape(-1), np.repeat(np.arange(num_interior), k)])
+    else:
+        m2g = np.stack([corners.reshape(-1), np.repeat(np.arange(num_interior), 3)])
+    print(f"m2g: {m2g.shape[1]} edges ({m2g.shape[1] // num_interior} per interior cell)")
     torch.save(torch.tensor(m2g, dtype=torch.long), os.path.join(save_dir, "m2g_edge_index.pt"))
     torch.save(gcreate.create_edge_features(m2g, datastore, sender_mesh=finest["mesh"],
                                             receiver_coords=interior_lat_lon,

@@ -1148,10 +1148,14 @@ Findings:
   +60 min and falls to 1.0 for P-EW-ar4. The vector output has excess variance at the
   grid scale. It does not show in the RMSE but needs fixing before phase 3, for
   example by smoothing in the decoder or a small-scale penalty on the wind.
+  *Corrected in 2n:* the excess is not specific to the equivariant models. It is a peak at
+  the scale of the level-0 mesh (0.7–1.1 km), which the 0.5–1 km band averages with a
+  deficit. `hi_lam` has it too (P-G0 10.1 at 0.9–1 km; P-G4-ar4 2.6). The edge frames of
+  the equivariant decoder make it 4–7 times larger.
 - **Decision:** P-EW-ar4 stays the starting model for phase 3. P-EW (1 step) is the
   alternative if cold-pool structure is valued above RMSE. The grid-scale wind noise
-  is the first thing to fix. Phase 3 has to provide the births and the strong cold pools
-  that all deterministic models lose.
+  is the first thing to fix (done in 2n: P-EWi-ar4 replaces P-EW-ar4). Phase 3 has to
+  provide the births and the strong cold pools that all deterministic models lose.
 
 **Next for phase 2:**
 
@@ -1176,7 +1180,157 @@ Findings:
 - Movement check and cold pools of the equivariant models: done (2m). P-E shifts by the
   estimated displacement on real data. P-EW-ar4 keeps cold pools in place better than
   P-G4-ar4 but still loses most within an hour. Open: grid-scale noise in the
-  equivariant wind output (`u_10m` spectral ratio 3.0–4.3 at 0.5–1 km, +10 min).
+  equivariant wind output (`u_10m` spectral ratio 3.0–4.3 at 0.5–1 km, +10 min); see 2n.
+- The wind artefact: done (2n). It is an imprint of the level-0 mesh (0.95 km) in the decoder.
+  The interpolating decoder of P-EWi removes the part from the edge frames. The rest comes from
+  interpolating from only 3 mesh nodes, which all GNN decoders here share. P-EWk12 (12 mesh nodes
+  per cell) is running.
+
+#### 2n. The wind artefact: an imprint of the mesh in the decoder
+
+2m found too much `u_10m` variance at 0.5–1 km in the equivariant models. This section finds
+where it comes from, fixes the larger part in the decoder (P-EWi) and finds the source of the
+rest.
+
+**Where in the spectrum.** `analysis/fine_spectra.py` computes FFT spectra in 40 km Hann
+windows on the 0.25 km raster, with bands of 0.1 km around the mesh scale. The excess is a
+narrow peak at 0.7–1.1 km. Below and above it, all models have less variance than the truth.
+So the 0.5–1 km band of 2m averaged a peak with a deficit.
+Further checks:
+- The peak is not a fixed set of cells.
+- The predictions are stored at full precision.
+- The alternation between up and down triangles is small.
+
+The level-0 mesh edges are 0.95 km long and its rows 0.82 km apart. The peak is at these
+scales, and it is also in `hi_lam` without the warp (P-G0).
+
+**`u_10m` spectral ratio forecast / truth at +10 min** (158 forecasts, stride 20; P-G0 and
+P-E-ar4 in `fine_spectra_g0_e.csv`, the rest in `fine_spectra_ewi.csv`)
+
+| Run | Decoder | 0.6–0.7 km | 0.7–0.8 km | 0.8–0.9 km | 0.9–1 km | 1–1.1 km | 1.1–1.25 km |
+|---|---|---|---|---|---|---|---|
+| P-G0 | `hi_lam` | 3.2 | 5.4 | 6.7 | 10.1 | 7.4 | 3.1 |
+| P-G4-ar4 | `hi_lam` | 1.2 | 1.9 | 2.2 | 2.6 | 1.9 | 1.0 |
+| P-E-ar4 | equivariant, edge frames | 5.9 | 17.3 | 18.4 | 18.2 | 8.1 | 2.3 |
+| P-EW-ar4 | equivariant, edge frames | 4.4 | 11.8 | 12.0 | 12.0 | 6.6 | 2.1 |
+| P-EWi-ar4 | equivariant, interpolating | 2.6 | 4.1 | 4.5 | 7.5 | 4.7 | 1.6 |
+
+**Source in P-EW-ar4.** `analysis/probe_wind_gridscale.py` runs a model on 8 test forecasts
+for one step and splits the `u_10m` tendency of the decoder (m2g) into its parts.
+- The decoder's tendency has 3.4 times the truth tendency's power at 0.7–1 km.
+- All of it comes from the update `dv` of the grid vectors. The interior input vectors
+  passed through add almost nothing.
+- Within `dv`, the edge-frame term (`Σ_j A_ij ê_ij` over the 3 incoming edges) has 6 % of
+  its power at 0.7–1 km, against 0.07 % for the sender term (`Σ_j g_ij V v_j`).
+
+The edge frames are the cause. Each cell sums learned coefficients times the unit vectors to
+the 3 corners of its triangle. These directions jump from one triangle to the next, so the
+field jumps at every triangle edge. The vector normalisation after it, computed per cell,
+peaks at the same scale.
+
+**Fix: an interpolating decoder** (`--equi_m2g_vectors interp`, neural-lam branch
+`feat/equivariant-mp`).
+- The grid vector update is `dv_i = V' Σ_j w_ij V v_j`, with weights `w_ij` from a softmax
+  over the incoming edges of `i`, per channel, on a learned logit of the edge's invariants.
+- There is no edge-frame term, gate or normalisation. The decoded vectors are a convex
+  combination of the mesh vectors.
+- It stays equivariant. A uniform mesh field decodes to a uniform grid field: spread below
+  1e-4, against more than 0.05 with the edge frames (tests in `tests/test_equivariant.py`).
+- The scalar decoder is unchanged.
+
+P-EWi is P-EW with this decoder, trained with the same recipe
+(`machines/pipeline.l7d23_phase2_ewi.sh`; training 2 h 25 min, fine-tuning 1 h 40 min).
+Outputs: `scores_real_ewi.csv`, `fine_spectra_ewi.csv`, `coldpool_metrics_ewi.csv`.
+
+**Spectral ratio forecast / truth at +10 / +60 min, edge frames → interpolating**
+
+| Variable, band | P-EW → P-EWi | P-EW-ar4 → P-EWi-ar4 |
+|---|---|---|
+| `u_10m` 0.7–0.8 km | 11.1 / 5.6 → 4.9 / 2.5 | 11.8 / 4.5 → 4.1 / 1.3 |
+| `u_10m` 0.8–0.9 km | 13.0 / 7.6 → 5.1 / 2.8 | 12.0 / 4.9 → 4.5 / 1.5 |
+| `u_10m` 0.9–1 km | 12.6 / 6.0 → 8.6 / 4.6 | 12.0 / 3.2 → 7.5 / 2.4 |
+| `v_10m` 0.8–0.9 km | 6.3 / 4.1 → 2.7 / 1.5 | 5.8 / 2.5 → 2.3 / 0.7 |
+| `v_10m` 0.9–1 km | 6.9 / 3.1 → 4.9 / 2.5 | 6.7 / 1.5 → 4.3 / 1.2 |
+| `t_2m` 0.7–0.8 km | 1.49 / 0.40 → 0.85 / 0.19 | 1.30 / 0.23 → 0.71 / 0.05 |
+
+**Interior RMSE (training std) at +10 / +30 / +60 min**
+
+| Run | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| P-EW | 0.243 / 0.422 / 0.550 | 0.202 / 0.365 / 0.494 | 0.152 / 0.271 / 0.373 |
+| P-EWi | 0.238 / 0.422 / 0.559 | 0.203 / 0.369 / 0.504 | 0.149 / 0.270 / 0.375 |
+| P-EW-ar4 | 0.249 / 0.405 / 0.519 | 0.208 / 0.349 / **0.469** | 0.157 / 0.266 / 0.357 |
+| P-EWi-ar4 | **0.243 / 0.397 / 0.505** | **0.206 / 0.348** / 0.476 | **0.154 / 0.261 / 0.350** |
+
+**Cold pools (< −0.5 K) at +10 / +30 / +60 min**
+
+| Run | Objects per 1000 km² | Births per h per 1000 km² | Hit rate | False-alarm ratio |
+|---|---|---|---|---|
+| truth | 1.73 / 1.67 / 1.72 | 3.30 / 2.99 / 3.11 | – | – |
+| P-EW | 1.49 / 0.88 / 0.40 | 2.53 / 0.99 / 0.64 | 0.66 / 0.30 / 0.08 | 0.27 / 0.50 / 0.68 |
+| P-EWi | 1.48 / 0.90 / 0.56 | 2.51 / 1.09 / 0.97 | 0.66 / 0.29 / 0.10 | 0.27 / 0.50 / 0.70 |
+| P-EW-ar4 | 1.40 / 0.86 / 0.32 | 2.22 / 1.02 / 0.40 | 0.61 / 0.30 / 0.07 | 0.26 / 0.47 / 0.60 |
+| P-EWi-ar4 | 1.33 / 0.75 / 0.29 | 2.02 / 0.74 / 0.27 | 0.60 / 0.28 / 0.07 | 0.25 / 0.45 / 0.59 |
+
+**Source of the rest.** The probe on P-EWi-ar4 (8 test forecasts, one step) gives the power
+of the `u_10m` tendency parts. The last column is the 0.9–1 km band relative to the 4–10 km
+band, which is how sharply each field shows the mesh. The "truth through the decoder" rows
+take the truth tendency, average it onto the level-0 mesh nodes along the g2m edges, and
+interpolate it back with the given m2g weights.
+
+| Field | 0.9–1 km | 1–1.1 km | 4–10 km | 0.9–1 / 4–10 |
+|---|---|---|---|---|
+| truth tendency | 1.0 | 2.4 | 1.6e5 | 0.6e-5 |
+| warp increment (warped `X_t` − `X_t`) | 0.95 | 1.8 | 1.6e5 | 0.6e-5 |
+| decoder update `dv` | 2.5 | 4.2 | 1.0e4 | 25e-5 |
+| truth through the decoder, learned weights | 34 | 14 | 1.2e5 | 29e-5 |
+| truth through the decoder, inverse-distance weights | 46 | 63 | 1.2e5 | 38e-5 |
+| truth through the decoder, uniform weights | 172 | 97 | 1.1e5 | 150e-5 |
+
+Findings:
+
+- **The edge frames caused most of the artefact.** Without them the `u_10m` peak at
+  0.7–0.9 km falls to about a third (P-EWi-ar4 4.1–4.5 at +10 min against 11.8–12.0).
+  The excess in `t_2m` and `qv_2m` at 0.7–0.9 km also goes (P-EWi-ar4 `t_2m` 0.71 against
+  1.30), although their decoder did not change. The scalar decoder reads the decoded
+  vectors through their invariants, so the imprint had reached them too.
+- **The interpolating decoder costs nothing.**
+  - P-EWi-ar4 has the lowest RMSE in `qv_2m` and `u_10m` at every lead, 3 % lower than
+    P-EW-ar4 in `qv_2m` at +60 min. `t_2m` is equal up to +30 min and 1.5 % worse at
+    +60 min.
+  - The relative RMSE above 3 km is equal (`u_10m` 0.37 / 0.90 at +10 / +60 min for both),
+    and so is the best shift (`s = 1`).
+  - Cold pools are about the same. The 1-step P-EWi keeps more of them than P-EW at
+    +60 min (0.56 against 0.40 objects, 0.97 against 0.64 births). After fine-tuning,
+    P-EWi-ar4 has slightly fewer than P-EW-ar4.
+- **The rest of the peak, at 0.9–1.1 km, comes from interpolating from only 3 mesh nodes.**
+  - Each grid cell receives the 3 corners of its level-0 triangle. A smooth field sampled
+    on the 0.95 km mesh and interpolated back from 3 nodes has kinks at the triangle edges,
+    which put power at the mesh scale.
+  - The truth tendency through the decoder shows the mesh as sharply as the model's own
+    update (29e-5 against 25e-5). So the mesh field is not rougher than the truth: the
+    decoding adds the peak.
+  - The learned weights are sharp: on average 1.8 senders count (`1/Σ w²`) and the largest
+    weight is 0.71. They are closer to nearest-node than to linear interpolation, but
+    already smoother than inverse-distance weights.
+  - The warp and the input vectors have no excess. P-G0 (`hi_lam`, scalar decoder, same
+    3-node m2g) has the same peak at 0.9–1 km (10.1).
+- **Size:** the remaining peak holds about 4e-5 of the forecast's `u_10m` variance. It
+  shows in spectra and maps of the wind, not in the RMSE.
+- **Decision:** P-EWi-ar4 replaces P-EW-ar4 as the starting model for phase 3.
+
+**Next: a wider decoder stencil (P-EWk12, running).**
+- `src/build_icon_graph.py --m2g_knn 12` connects each interior cell to its 12 nearest
+  level-0 mesh nodes, out to 1.7 km. These always include its 3 corners. This is graph
+  `icon_tree123ext_m2gk12_l7_domain23_hierarchical`. All its other files are identical to
+  G0, and the edge features keep their scale because the longest m2m edge is unchanged.
+- With 12 nodes, the softmax weights can form a smooth overlapping kernel instead of a
+  3-node interpolation.
+- P-EWk12 is P-EWi on this graph, with the same recipe
+  (`machines/pipeline.l7d23_phase2_ewk.sh`). It is scored next to P-G4-ar4, P-EW-ar4 and
+  P-EWi (`*_ewk.csv`).
+- If the peak does not go, a smoothing of the decoded vectors over the ICON neighbours is
+  the fallback.
 
 ### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
 
