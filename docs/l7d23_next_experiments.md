@@ -1186,6 +1186,10 @@ Findings:
   interpolating from only 3 mesh nodes, which all GNN decoders here share. Learned weights over
   12 mesh nodes (P-EWk12) do not remove it; fixed Gaussian weights should (offline test). P-EWg
   is running.
+- All-or-nothing cloud (2o): the models never predict clear sky, a quarter of the cells get
+  negative `tqc_dia`, and cloud cover triples within an hour. Plan: measure how much the warp
+  smears cloud (step 0), then add limits and cloud inputs (P-EWc), then a gate on the state
+  (P-EWcg).
 
 #### 2n. The wind artefact: an imprint of the mesh in the decoder
 
@@ -1386,6 +1390,163 @@ model. "Imprint" is the power at 0.9–1.1 km relative to 4–10 km; the truth's
 - P-EWg is P-EWk12 with this decoder, on the 12-neighbour graph, with the same recipe
   (`machines/pipeline.l7d23_phase2_ewg.sh`). It is scored next to P-G4-ar4, P-EW-ar4,
   P-EWi-ar4 and P-EWk12-ar4 (`*_ewg.csv`).
+
+#### 2o. All-or-nothing cloud: how `tqc_dia` (and rain) should enter and leave the model
+
+The cloud scheme of the simulations has no cloud fraction: a cell is either cloudy or has no
+cloud water at all. Over the test period 74 % of all `tqc_dia` values are exactly 0. In-cloud
+values span three orders of magnitude (percentiles 5 / 50 / 95 / 99.9: 0.000 / 0.011 / 0.40 /
+2.0 kg m⁻²; cores reach 5–7 kg m⁻²). The models treat it like any other variable:
+- It is standardised with the plain mean and std (0.020 / 0.107 kg m⁻²), so zero is
+  −0.19 std and a core of 6 kg m⁻² is +56 std.
+- It has no output limit and no transform.
+- It has the same loss weight as every other variable.
+
+**What the best model does with it** (P-EWi-ar4, fraction of cells, every 20th test forecast)
+
+| | Negative | Exactly 0 | 0–0.003 kg m⁻² | Cloudy (> 0.01 kg m⁻²) | Maximum (kg m⁻²) |
+|---|---|---|---|---|---|
+| truth | 0 | 0.75 | 0.075 | 0.12 | 5.0–6.6 |
+| +10 min | 0.27 | 0.00 | 0.31 | 0.18 | 3.6 |
+| +30 min | 0.28 | 0.00 | 0.15 | 0.28 | 2.0 |
+| +60 min | 0.30 | 0.00 | 0.10 | 0.33 | 2.3 |
+
+The model never predicts clear sky. A quarter of the domain is negative, the cloud cover
+nearly triples by +60 min, and the cores are halved. Under MSE the best forecast of a
+field that is either 0 or cloud is its expected value, which acts like a cloud fraction
+times the in-cloud water: a state the scheme never produces.
+
+The grid-to-mesh figure for `tqc_dia` shows the same from the other side. Averaging onto
+the 0.95 km mesh and decoding back costs 35–40 % of the field's std in RMSE (0.068–0.076
+against 0.198 kg m⁻², 2020-02-08 14 UTC). A 1.5 km core of 6 kg m⁻² loses half its peak, and
+the water moves into a ring around it. For `t_2m` the same path costs 0.045–0.050 K.
+
+**What this means for each part of the model**
+- **Output and loss.**
+  - A lower limit of 0 removes the negative values. neural-lam's `output_clamping.lower` uses a
+    softplus, so the values become small and positive but never exactly 0.
+  - Exact zeros and sharp edges need a mask per cell: a cloud probability trained with binary
+    cross-entropy on `tqc_dia > threshold`, times an in-cloud amount. The amount should be
+    on a log (or Box-Cox) scale, so the cores do not dominate the loss.
+  - The fork has a work-in-progress gate (`output_clamping.gated_features`, commit `d8cee58`)
+    with a binary cross-entropy term. As far as I can see it blends the *tendency* towards
+    the zero threshold, so a closed gate gives `X_t` + threshold, not 0. It is also only in
+    the `hi_lam` path; `equi_hi_lam` refuses gated features. A gate on the state is needed.
+- **Encoder.** The g2m mean mixes how many cells are cloudy with how much water they hold:
+  a thin full deck and a single thick core can give the same mesh value. A cloud-mask input
+  (0/1 per cell) and the log amount let each mesh node carry a cloud fraction and an in-cloud
+  amount. At 0.95 km a cloud fraction is also the physically sensible mesh variable.
+- **Decoder.** Cloud must not be interpolated. A convex interpolation, like the wind decoders
+  of 2n, can only blur. The scalar decoder is a per-cell network with the cell's own inputs
+  and should stay one: the mesh says where cloud forms or decays at about 1 km, and the cell
+  decides cloud or no cloud from its own and the warped state. A mask head on the grid makes
+  this explicit.
+- **Warp.** The bilinear raster warp makes fractional values at every cloud edge, and the
+  smearing adds up over a rollout. It may explain part of the growing cloud cover. Warping
+  the mask and the amount separately (threshold the mask after the warp), or using
+  nearest-neighbour interpolation for cloud, avoids it.
+- **Scores.** RMSE rewards the blur: a misplaced cloud is penalised twice, once where it is
+  missing and once where it is false. Cloud needs:
+  - the cloud-cover bias;
+  - the fractions skill score (FSS) of the mask over several neighbourhood sizes;
+  - the in-cloud amount distribution and maximum;
+  - the share of fractional values (0–0.003 kg m⁻²), which the scheme rarely produces.
+- **Deterministic against generative.** Even with all of this a deterministic model predicts
+  probabilities, not cloud states; a thresholded mask at least gives sharp cloud. A field
+  that looks like the simulation needs sampling: the ensemble of phase 3, or the generative
+  decoder at grid resolution of phase 6.
+
+`rain_gsp_rate` has the same structure and gets the same treatment.
+
+**Plan.** Each step is scored with a new `analysis/cloud_metrics.py`: cloud-cover bias,
+FSS of the mask at 0.5 / 2 / 8 km, the fraction of exact zeros, small and negative values,
+and the in-cloud quantiles and maximum, for `tqc_dia` and `rain_gsp_rate`. The steps are
+also scored with the usual RMSE, spectra and cold-pool metrics.
+
+- **Step 0, no training: how much does the warp smear cloud?** Score the warp-only baseline
+  with `cloud_metrics.py` over 6 steps, against persistence. Then score the same warp with
+  the mask warped and thresholded separately, and with nearest-neighbour interpolation for
+  `tqc_dia` and `rain_gsp_rate`. This decides whether step 1 also changes the warp.
+- **Step 1, P-EWc: limits and cloud inputs.** The best wind decoder of 2n (P-EWg if it keeps
+  its RMSE, otherwise P-EWi) plus:
+  - `output_clamping.lower` 0 for `tqc_dia` and `rain_gsp_rate` (config only);
+  - two extra interior inputs per variable and input time step in `equi_hi_lam`: the mask
+    (1 above 0.001 kg m⁻² for `tqc_dia`, above 0 for rain) and `log(x + ε)`, computed from
+    the physical values;
+  - if step 0 shows it matters, the cloud-aware warp.
+
+  Same recipe as P-EW (about 6 h). Expected: no negative values, less smearing at the cloud
+  edges, RMSE about unchanged.
+- **Step 2, P-EWcg: a gate on the state.** A grid-level mask head in `equi_hi_lam`, from the
+  decoded grid scalars, for `tqc_dia` and `rain_gsp_rate`.
+  - The new state is `p · A` with an amount `A > 0` (softplus) and cloud probability `p`,
+    trained with binary cross-entropy on `x > threshold` plus MSE of `log(A)` in cloudy cells.
+  - In evaluation it outputs the thresholded mask times `A`, which gives exact zeros. It can
+    also output `p · A`, for comparison with step 1.
+  - This replaces the WIP gate for `equi_hi_lam`; the `hi_lam` gate stays as it is.
+  - Expected: cloud cover and its FSS close to the truth's and exact zeros, at a somewhat
+    higher RMSE (the double penalty).
+- Steps 1 and 2 decide how cloud and rain enter phase 3. There the ensemble supplies the
+  spread that a thresholded deterministic mask cannot.
+
+**Step 0 results** (`analysis/cloud_metrics.py`, 158 test forecasts; `cloud_metrics_step0.csv`,
+`cloud_metrics_step0.log`). The references move the true `X_t`; `warp_iter` is what the
+model's raster warp does over a rollout. Cloudy means `tqc_dia` > 0.001 kg m⁻² and rain
+> 0.1 mm h⁻¹.
+
+**`tqc_dia` at +10 / +60 min**
+
+| Run | Exactly 0 | 0 < x ≤ 0.001 | Negative | Cover / truth | In-cloud p99 (kg m⁻²) | FSS 0.5 km | FSS 8 km |
+|---|---|---|---|---|---|---|---|
+| truth | 0.75 / 0.75 | 0.04 / 0.04 | 0 | 1 | 1.06 / 1.07 | – | – |
+| persistence | 0.75 / 0.75 | 0.04 / 0.04 | 0 | 1.00 / 1.00 | 1.08 | 0.39 / 0.29 | 0.83 / 0.64 |
+| warp (one move by `k·d`) | 0.62 / 0.65 | 0.14 / 0.12 | 0 | 1.18 / 1.13 | 0.95 / 0.98 | 0.74 / 0.38 | 0.96 / 0.74 |
+| warp_iter (bilinear, as the model) | 0.62 / **0.24** | 0.14 / **0.45** | 0 | 1.18 / 1.49 | 0.95 / 0.74 | 0.74 / 0.46 | 0.96 / 0.74 |
+| warp_iter_mask | 0.80 / 0.81 | 0 / 0 | 0 | 0.98 / 0.92 | 1.02 / 0.89 | 0.73 / 0.42 | 0.97 / 0.76 |
+| warp_iter_nn (nearest neighbour) | **0.75 / 0.76** | **0.04 / 0.04** | 0 | **1.00 / 0.98** | **1.07 / 1.06** | 0.73 / 0.43 | **0.97 / 0.78** |
+| P-G4-ar4 | 0 / 0 | 0.07 / 0.02 | 0.15 / 0.13 | 3.8 / 4.2 | 0.37 / 0.15 | 0.41 / 0.37 | 0.46 / 0.42 |
+| P-EW-ar4 | 0 / 0 | 0.07 / 0.03 | 0.21 / 0.19 | 3.5 / 3.8 | 0.44 / 0.18 | 0.43 / 0.38 | 0.50 / 0.44 |
+| P-EWi-ar4 | 0 / 0 | 0.11 / 0.04 | 0.27 / 0.30 | 3.0 / 3.2 | 0.49 / 0.23 | 0.48 / 0.39 | 0.55 / 0.45 |
+| P-EWk12-ar4 | 0 / 0 | 0.07 / 0.03 | 0.21 / 0.21 | 3.5 / 3.7 | 0.47 / 0.23 | 0.43 / 0.38 | 0.49 / 0.43 |
+
+Findings:
+
+- **The model's warp smears cloud away within an hour.**
+  - Each bilinear move (cells → raster → cells) turns cloud edges into fractional values.
+    Iterated over 6 steps, the share of cells with exactly no cloud falls from 0.75 to 0.24,
+    and 45 % of all cells end up with traces of at most 0.001 kg m⁻².
+  - The cover grows by half, and the in-cloud p99 and the maximum lose a third.
+  - Rain behaves the same way: the zero share falls from 0.83 to 0.52, and the cover grows
+    by a third.
+- **Nearest-neighbour warping keeps the field as the scheme makes it.** With `warp_iter_nn`
+  the zero share, the cover, the in-cloud quantiles and the maximum stay at the truth's for
+  6 steps.
+  - Its FSS is equal or better from 2 km up (8 km: 0.78 against 0.74 at +60 min). It is
+    slightly lower at 0.5 km, because the smeared field gets hits by spreading.
+  - Rain: FSS at 8 km 0.36 against 0.35 at +60 min, and the cover stays within 5 % of the truth's.
+  - Warping the mask separately keeps the zeros but removes the traces the scheme does
+    produce (4 %), and it inflates the in-cloud median (0.016 → 0.031 kg m⁻²). So it is the
+    worse fix.
+- **The models are far worse than their own warp for cloud occurrence, already after one
+  step.**
+  - At +10 min the FSS at 8 km is 0.46–0.55, against 0.96 for the warp and 0.83 for
+    persistence.
+  - The cover is 3–4 times the truth's: hit rates are 0.90–0.93 at false-alarm ratios of
+    0.70–0.76.
+  - The models warp `X_t` like the reference and then add their tendency, so the tendency
+    adds the false cloud. It is noise of a few 0.001 kg m⁻² around 0, of both signs
+    (15–30 % of the cells are negative). That noise costs nothing in the MSE: 0.001 kg m⁻² is
+    0.01 std. Above 0.001 kg m⁻² it counts as cloud.
+  - For rain the models match the warp at 0.5 km at +10 min (FSS 0.49–0.57 against 0.54).
+    At 8 km and at longer leads they are worse, and P-EW-ar4's rain cover reaches 25 times the
+    truth's at +60 min.
+- **Consequences for the plan.**
+  - Step 1 includes the nearest-neighbour warp for `tqc_dia` and `rain_gsp_rate`.
+  - The lower limit alone removes the negative half of the noise but not the false cloud.
+    The cover bias is fixed only by a mask (step 2).
+  - So step 2 matters more than step 1. Merging the two steps into one run (P-EWcg: limits,
+    cloud inputs, nearest-neighbour warp and a state gate) saves a run; the warp and the
+    gate can be separated afterwards with the references above.
 
 ### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
 
