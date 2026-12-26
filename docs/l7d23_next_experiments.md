@@ -1183,8 +1183,9 @@ Findings:
   equivariant wind output (`u_10m` spectral ratio 3.0–4.3 at 0.5–1 km, +10 min); see 2n.
 - The wind artefact: done (2n). It is an imprint of the level-0 mesh (0.95 km) in the decoder.
   The interpolating decoder of P-EWi removes the part from the edge frames. The rest comes from
-  interpolating from only 3 mesh nodes, which all GNN decoders here share. P-EWk12 (12 mesh nodes
-  per cell) is running.
+  interpolating from only 3 mesh nodes, which all GNN decoders here share. Learned weights over
+  12 mesh nodes (P-EWk12) do not remove it; fixed Gaussian weights should (offline test). P-EWg
+  is running.
 
 #### 2n. The wind artefact: an imprint of the mesh in the decoder
 
@@ -1319,18 +1320,72 @@ Findings:
   shows in spectra and maps of the wind, not in the RMSE.
 - **Decision:** P-EWi-ar4 replaces P-EW-ar4 as the starting model for phase 3.
 
-**Next: a wider decoder stencil (P-EWk12, running).**
+**A wider decoder stencil: P-EWk12.**
 - `src/build_icon_graph.py --m2g_knn 12` connects each interior cell to its 12 nearest
   level-0 mesh nodes, out to 1.7 km. These always include its 3 corners. This is graph
   `icon_tree123ext_m2gk12_l7_domain23_hierarchical`. All its other files are identical to
   G0, and the edge features keep their scale because the longest m2m edge is unchanged.
-- With 12 nodes, the softmax weights can form a smooth overlapping kernel instead of a
+- With 12 nodes, the softmax weights could form a smooth overlapping kernel instead of a
   3-node interpolation.
 - P-EWk12 is P-EWi on this graph, with the same recipe
-  (`machines/pipeline.l7d23_phase2_ewk.sh`). It is scored next to P-G4-ar4, P-EW-ar4 and
-  P-EWi (`*_ewk.csv`).
-- If the peak does not go, a smoothing of the decoded vectors over the ICON neighbours is
-  the fallback.
+  (`machines/pipeline.l7d23_phase2_ewk.sh`; training 3 h 15 min, fine-tuning 2 h 20 min).
+  Outputs: `scores_real_ewk.csv`, `fine_spectra_ewk.csv`, `coldpool_metrics_ewk.csv`.
+
+**`u_10m` spectral ratio forecast / truth, P-EWi → P-EWk12**
+
+| Run, lead | 0.7–0.8 km | 0.8–0.9 km | 0.9–1 km | 1–1.1 km |
+|---|---|---|---|---|
+| 1 step, +10 min | 4.9 → 4.8 | 5.1 → 5.7 | 8.6 → 7.9 | 5.5 → 4.4 |
+| ar4, +10 min | 4.1 → 4.5 | 4.5 → 5.5 | 7.5 → 8.0 | 4.7 → 3.6 |
+| ar4, +60 min | 1.3 → 1.4 | 1.5 → 1.7 | 2.4 → 2.1 | 1.4 → 0.9 |
+
+- **The wider stencil hardly changes the peak.** The interior RMSE is within 1 % of
+  P-EWi's in every variable and lead (P-EWk12-ar4 at +60 min: `qv_2m` 0.504, `t_2m`
+  0.471, `u_10m` 0.353), the best shift stays `s = 1`, and the cold-pool metrics are
+  about the same (P-EWk12-ar4 0.85 objects per 1000 km² at +30 min against 0.75).
+- **The probe on P-EWk12-ar4 shows why.**
+  - The learned weights are broader than with 3 nodes: on average 4.1 senders count, and
+    the largest weight is 0.42.
+  - But the decoder update shows the mesh as sharply as P-EWi's (25e-5 at 0.9–1 km relative
+    to 4–10 km), and so does the truth through the learned decoder (31e-5).
+  - The set of 12 nodes changes from one cell to the next while its outer nodes still carry
+    weight, so the decoded field still jumps. Even uniform weights over the 12 nodes leave a
+    strong imprint (64e-5).
+  - The training loss barely rewards a smooth kernel, because the peak holds about 4e-5 of
+    the variance.
+
+**Which fixed weights would remove the imprint?** `analysis/decoder_kernel_test.py` puts the
+truth tendency (8 test forecasts) through the decoder path with fixed weights, without a
+model. "Imprint" is the power at 0.9–1.1 km relative to 4–10 km; the truth's own is 1.0e-5.
+
+| Decoder weights | Imprint | Power at 2–4 km relative to the truth |
+|---|---|---|
+| 3 corners, inverse distance squared | 44e-5 | 0.31 |
+| 3 corners, uniform | 120e-5 | 0.23 |
+| 12 nodes, uniform | 41e-5 | 0.02 |
+| 12 nodes, Gaussian σ = 0.35 km | 33e-5 | 0.29 |
+| 12 nodes, Gaussian σ = 0.4 km | 9.2e-5 | 0.25 |
+| 12 nodes, Gaussian σ = 0.45 km | 2.1e-5 | 0.22 |
+| 12 nodes, Gaussian σ = 0.5 km | 0.4e-5 | 0.18 |
+| 12 nodes, Wendland kernel, R = 1.5 km | 4.1e-5 | 0.25 |
+
+- **A fixed smooth kernel removes the imprint.** A Gaussian of about half the mesh spacing
+  (σ = 0.45–0.5 km) brings it to the truth's own level. Its weight at the edge of the
+  stencil (the 12th node is at least 1.5 km away) is about 1 %.
+- **The cost is some damping at 2–4 km:** 0.18–0.22 of the truth's power there, against 0.31
+  for the 3-node decoder. Most of the loss already happens when the field is averaged onto
+  the mesh. In the model the kernel applies only to the decoder's update, and the fine
+  structure comes mostly from the warp, so the cost should be smaller there.
+
+**Next: fixed Gaussian decoder weights (P-EWg, running).**
+- `--equi_m2g_vectors gauss --equi_m2g_sigma_km 0.45` (neural-lam branch
+  `feat/equivariant-mp`): the grid vector update is `dv_i = V' Σ_j w_ij V v_j`, with fixed
+  `w_ij ∝ exp(−d_ij² / (2σ²))` over the incoming m2g edges, normalised per cell.
+- The scalar decoder is unchanged.
+- The model converts the edge lengths to km with the level-0 mesh edges and node positions.
+- P-EWg is P-EWk12 with this decoder, on the 12-neighbour graph, with the same recipe
+  (`machines/pipeline.l7d23_phase2_ewg.sh`). It is scored next to P-G4-ar4, P-EW-ar4,
+  P-EWi-ar4 and P-EWk12-ar4 (`*_ewg.csv`).
 
 ### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
 
