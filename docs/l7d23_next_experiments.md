@@ -1184,12 +1184,15 @@ Findings:
 - The wind artefact: done (2n). It is an imprint of the level-0 mesh (0.95 km) in the decoder.
   The interpolating decoder of P-EWi removes the part from the edge frames. The rest comes from
   interpolating from only 3 mesh nodes, which all GNN decoders here share. Learned weights over
-  12 mesh nodes (P-EWk12) do not remove it; fixed Gaussian weights should (offline test). P-EWg
-  is running.
+  12 mesh nodes (P-EWk12) do not remove it. Fixed Gaussian weights (P-EWg) remove most of it
+  (peak 8× → 1.8× the truth's power) at the same RMSE, and are the wind decoder from here on.
 - All-or-nothing cloud (2o): the models never predict clear sky, a quarter of the cells get
   negative `tqc_dia`, and cloud cover triples within an hour. Plan: measure how much the warp
   smears cloud (step 0), then add limits and cloud inputs (P-EWc), then a gate on the state
   (P-EWcg).
+- Variable sets (2p): does predicting cloud and rain improve the other variables and the cold
+  pools? Not answerable with the current setup; 2p lists what a fair comparison needs and the
+  runs V0–V2o.
 
 #### 2n. The wind artefact: an imprint of the mesh in the decoder
 
@@ -1381,7 +1384,7 @@ model. "Imprint" is the power at 0.9–1.1 km relative to 4–10 km; the truth's
   the mesh. In the model the kernel applies only to the decoder's update, and the fine
   structure comes mostly from the warp, so the cost should be smaller there.
 
-**Next: fixed Gaussian decoder weights (P-EWg, running).**
+**Next: fixed Gaussian decoder weights (P-EWg).**
 - `--equi_m2g_vectors gauss --equi_m2g_sigma_km 0.45` (neural-lam branch
   `feat/equivariant-mp`): the grid vector update is `dv_i = V' Σ_j w_ij V v_j`, with fixed
   `w_ij ∝ exp(−d_ij² / (2σ²))` over the incoming m2g edges, normalised per cell.
@@ -1390,6 +1393,40 @@ model. "Imprint" is the power at 0.9–1.1 km relative to 4–10 km; the truth's
 - P-EWg is P-EWk12 with this decoder, on the 12-neighbour graph, with the same recipe
   (`machines/pipeline.l7d23_phase2_ewg.sh`). It is scored next to P-G4-ar4, P-EW-ar4,
   P-EWi-ar4 and P-EWk12-ar4 (`*_ewg.csv`).
+
+**P-EWg results** (`scores_real_ewg.csv`, `fine_spectra_ewg.csv`, `coldpool_metrics_ewg.csv`).
+The Gaussian decoder removes most of the imprint at no cost in RMSE.
+
+`u_10m` power relative to the truth's
+
+| Run, lead | 0.7–0.8 km | 0.8–0.9 km | 0.9–1 km | 1–1.1 km |
+|---|---|---|---|---|
+| P-EWi-ar4, +10 min | 4.1 | 4.5 | 7.5 | 4.7 |
+| P-EWk12-ar4, +10 min | 4.5 | 5.5 | 8.0 | 3.6 |
+| P-EWg, +10 min | 1.4 | 1.4 | 2.1 | 2.7 |
+| **P-EWg-ar4, +10 min** | **1.2** | **1.2** | **1.8** | **2.2** |
+| P-G4-ar4, +10 min | 1.8 | 2.1 | 2.6 | 1.9 |
+| P-EWi-ar4, +60 min | 1.3 | 1.5 | 2.4 | 1.4 |
+| **P-EWg-ar4, +60 min** | **0.7** | **0.6** | **0.6** | **0.6** |
+| P-G4-ar4, +60 min | 0.4 | 0.4 | 0.5 | 0.4 |
+
+- **The peak is gone.**
+  - At +10 min the power at 0.9–1 km falls from 7.5–8× to 1.8× the truth's, below the
+    GNN's 2.6×. A small excess remains at 1–1.1 km (2.2×); by +30 min it is 1.1×.
+  - At +60 min the band has 0.6 of the truth's power. Like the GNN (0.4–0.5), the model now
+    loses fine structure there instead of adding mesh noise.
+- **The RMSE is unchanged.** At +60 min P-EWg-ar4 against P-EWi-ar4: `qv_2m` 0.506 / 0.505,
+  `t_2m` 0.478 / 0.476, `u_10m` 0.350 / 0.350. The best shift stays `s = 1`. The lead over
+  P-G4-ar4 (`t_2m` 0.582, `u_10m` 0.404) stays.
+- **The damping at 2–3 km is small:** at +10 min `t_2m` keeps 0.39 of the truth's power
+  there (P-EWi-ar4 0.43), and `u_10m` 0.56 (0.59).
+- **Cold pools are the same within noise.** At +30 min the hit rate is 0.167 (P-EWi-ar4
+  0.154, P-G4-ar4 0.041), with 0.44 objects per 1000 km² (truth 1.03). At +60 min: hit rate
+  0.040, false-alarm ratio 0.48, mean anomaly −0.81 K (truth −0.90 K).
+- As for the other models, the 4-step fine-tune matters: the 1-step P-EWg has `t_2m` 0.507
+  at +60 min.
+- **Consequence:** the Gaussian decoder with σ = 0.45 km is the wind decoder from here on.
+  P-EWcg (2o) uses it.
 
 #### 2o. All-or-nothing cloud: how `tqc_dia` (and rain) should enter and leave the model
 
@@ -1547,6 +1584,87 @@ Findings:
   - So step 2 matters more than step 1. Merging the two steps into one run (P-EWcg: limits,
     cloud inputs, nearest-neighbour warp and a state gate) saves a run; the warp and the
     gate can be separated afterwards with the references above.
+
+#### 2p. Variable sets: do cloud and rain add skill?
+
+Cloud and rain drive the convective cycle here: rain evaporation makes the cold pools, and
+their gust fronts trigger new cells. So a model that predicts `tqc_dia` and `rain_gsp_rate`
+should forecast the other variables, and above all the cold pools, better than one that does
+not. Showing this needs a model that trains equally well on different variable sets, so that
+a difference between sets measures the information in the variables and not a side effect of
+the training.
+
+**Why the current setup cannot show it.**
+- **Every run so far had cloud and rain in the set, and handled them badly** (2o): cloud
+  cover 3–4× the truth's, a quarter of the cells negative. A comparison now would measure a
+  badly handled variable, and could conclude that cloud hurts.
+- **The loss weights depend on the set.** `UniformFeatureWeighting` gives each variable 1/N.
+  Going from 8 to 10 variables lowers the weight of the other 8 by 20 %, which alone changes
+  their RMSE.
+- **Standardisation:** with the plain mean and std a cloud core is +56 std and dominates
+  the gradient of the MSE.
+- **The cloud signal is also in other variables.** `sob_t` and `thb_t` (radiation at the top
+  of the atmosphere) are mostly cloud signals, and `lhfl_s` and `pres_sfc` respond to
+  convection. Removing only `tqc_dia` and rain leaves much of it, so the sets have to be
+  defined by information, not by name.
+- **The gain is local.** Rain is non-zero in 18 % of the cells, and cold pools cover less. A large gain
+  there is well under 1 % of the domain-mean RMSE, which is within seed noise.
+
+**Design rules for a model that trains equally well on any set.**
+1. **Fixed loss weight per variable**, not 1/N (`ManualStateFeatureWeighting`, config only).
+   The shared variables keep the same weights in every set, and the added ones get their own.
+   Their loss terms are logged separately.
+2. **An output treatment by type of variable**: continuous variables as now (a tendency,
+   standardised by the tendency std); intermittent ones with the gate and a log amount (2o,
+   P-EWcg), so that their errors stay in proportion to the others'.
+3. **The same recipe, graph, epochs and seeds** for every set, and at least 2–3 seeds per
+   set. Sets are compared by paired differences over the same test forecasts, with bootstrap
+   intervals.
+4. **Optional: an input encoder per variable.** Each variable (with its mask and log
+   features) gets a small MLP, and their outputs are summed into the node embedding (as the
+   variable tokens of ClimaX or Aurora). Adding a variable then leaves the others' encoders
+   unchanged, and a model trained on one set can start the training on another.
+5. **Optional: variable dropout.** In training, the inputs of a whole variable group are
+   sometimes zeroed and flagged as missing. One model can then be evaluated with and without
+   cloud inputs: a cheap first estimate, but no substitute for separately trained models,
+   because a model trained with cloud also learns to predict it.
+
+**Runs (after P-EWcg, on its architecture: Gaussian decoder, nearest-neighbour warp, gate).**
+
+| ID | State variables | Question |
+|---|---|---|
+| V0 | `u_10m`, `v_10m`, `t_2m`, `qv_2m`, `pres_sfc`, `lhfl_s` | Dynamics and surface only, no direct cloud signal |
+| V1 | V0 + `sob_t`, `thb_t` | Cloud seen only through radiation |
+| V2 | V1 + `tqc_dia`, `rain_gsp_rate` (the current 10) | Cloud and rain predicted explicitly |
+| V2o | V2, with the predicted cloud and rain replaced by the truth at each input step | Upper bound: what a perfect cloud forecast gives the other variables |
+
+**Scoring**: only the 6 variables of V0, so that every set is scored on the same thing.
+- RMSE and spectra over the domain, and in convective cells: within 5 km of the truth's
+  rain or cold-pool objects at the valid time (E0.3, E0.6).
+- Cold-pool metrics, above all the births: new cold pools follow the onset of rain, so a
+  model without rain cannot know where they appear.
+- The lead dependence: rain → cold pool → gust front → new cell takes 30–90 min, longer than
+  the current 6 steps. The gain should grow with lead, and the longer rollouts of phase 4
+  will show more of it.
+- Cloud and rain themselves with `cloud_metrics.py` (V2, V2o).
+
+**Expected outcome.**
+- V0 → V1: a small gain.
+- V1 → V2: a gain in the convective cells and in cold-pool births, small in the domain mean.
+- V2o shows the headroom. If V2 is no better than V1 while V2o is, the information is there
+  but the deterministic model cannot predict cloud well enough. The next lever is then the
+  ensemble (phase 3), because a deterministic forecast of intermittent cloud is penalised
+  twice.
+
+**Cost and code.**
+- 4 sets × 6 h ≈ 24 GPU h for one seed each, then more seeds for the pairs that differ by
+  less than about twice the seed spread.
+- New code:
+  - V2o: replace selected state channels by the truth during the rollout;
+  - the conditional scores (in convective cells) in `analysis/`;
+  - rules 4 and 5, if used.
+- The fixed weights and the variable sets themselves are config and datastore changes (one
+  datastore per set, from the same zarr).
 
 ### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
 
