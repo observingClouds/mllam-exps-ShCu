@@ -1189,7 +1189,11 @@ Findings:
 - All-or-nothing cloud (2o): the models never predict clear sky, a quarter of the cells get
   negative `tqc_dia`, and cloud cover triples within an hour. Plan: measure how much the warp
   smears cloud (step 0), then add limits and cloud inputs (P-EWc), then a gate on the state
-  (P-EWcg).
+  (P-EWcg). Done as one run, P-EWcg: cloud and rain now have exact zeros and no negative
+  values, and the cloud-mask FSS is at the warp's level. But the gate loses cover at long
+  leads, and its loss weight was too high: all other variables are 18–33 % worse at
+  +10 min. Next: P-EWcg-w (gate loss on the scale of one variable) and cover-keeping
+  thresholds in evaluation.
 - Variable sets (2p): does predicting cloud and rain improve the other variables and the cold
   pools? Not answerable with the current setup; 2p lists what a fair comparison needs and the
   runs V0–V2o.
@@ -1584,6 +1588,71 @@ Findings:
   - So step 2 matters more than step 1. Merging the two steps into one run (P-EWcg: limits,
     cloud inputs, nearest-neighbour warp and a state gate) saves a run; the warp and the
     gate can be separated afterwards with the references above.
+
+**P-EWcg results** (`machines/pipeline.l7d23_phase2_ewcg.sh`; `*_ewcg.csv`). P-EWg plus the
+nearest-neighbour warp of `tqc_dia` and `rain_gsp_rate`, their mask and log amount as
+inputs, and the state gate (hard mask in evaluation, thresholds 0.001 kg m⁻² and 0.1 mm h⁻¹;
+loss weights 1 for the BCE and 0.1 for the log error).
+
+Cloud at +10 / +60 min (158 test forecasts)
+
+| Run | Exactly 0 | Negative | Cover / truth | FSS 0.5 km | FSS 8 km | In-cloud p99 (kg m⁻²) |
+|---|---|---|---|---|---|---|
+| truth | 0.75 | 0 | 1 | – | – | 1.06 / 1.08 |
+| warp_iter_nn | 0.75 / 0.76 | 0 | 1.00 / 0.98 | 0.73 / 0.43 | 0.97 / 0.78 | 1.07 / 1.06 |
+| P-EWg-ar4 | 0 / 0 | 0.34 / 0.38 | 2.8 / 2.8 | 0.49 / 0.41 | 0.59 / 0.49 | 0.51 / 0.24 |
+| P-EWcg | 0.83 / 0.84 | 0 | 0.81 / 0.78 | **0.76 / 0.48** | **0.96 / 0.75** | 0.81 / 0.57 |
+| P-EWcg-ar4 | 0.85 / 0.92 | 0 | 0.71 / **0.38** | 0.74 / 0.39 | 0.94 / 0.63 | 0.81 / 0.43 |
+
+Rain: FSS at 8 km 0.94 / 0.31 for P-EWcg against 0.72 / 0.17 for P-EWg-ar4 and 0.86 / 0.36
+for `warp_iter_nn`; cover 0.79 / **0.20** of the truth's.
+
+RMSE (physical units) of the other variables
+
+| Run | `qv_2m` +10 / +60 | `t_2m` +10 / +60 | `u_10m` +10 / +60 |
+|---|---|---|---|
+| P-EWg-ar4 | 0.250 / 0.506 | 0.209 / 0.478 | 0.157 / 0.350 |
+| P-EWcg | 0.303 / 0.575 | 0.269 / 0.525 | 0.185 / 0.388 |
+| P-EWcg-ar4 | 0.303 / 0.575 | 0.278 / 0.497 | 0.192 / 0.385 |
+| P-G4-ar4 | 0.295 / 0.529 | 0.330 / 0.582 | 0.230 / 0.404 |
+
+- **Cloud and rain now look like the simulation.** No negative values; exact zeros; the cover
+  bias goes from 2.8× to 0.8×. The FSS of the cloud mask is at the level of the
+  nearest-neighbour warp, far above the earlier models at every scale. At +10 min it is
+  even above the warp at 0.5 km.
+- **But the gate predicts too little cloud and rain at longer leads.**
+  - At +60 min P-EWcg-ar4 has 0.38 of the true cloud cover and 0.14 of the rain cover
+    (P-EWcg 0.78 and 0.20).
+  - A deterministic gate trained with BCE and cut at p = 0.5 says "no cloud" wherever cloud
+    is less likely than not. As the uncertainty grows with lead, that is more and more
+    cells. The 4-step fine-tune strengthens it, because it trains on later, less certain
+    steps.
+  - Rain is rare (in 17 % of the cells, many of them below the threshold), so it is hit
+    hardest.
+- **Every other variable gets worse, by 18–33 % at +10 min and 4–14 % at +60 min.**
+  - The standardised RMSE grows in all 10 variables. In the gated ones it hardly changes
+    (`tqc_dia` 0.66 → 0.67, rain 0.98 → 0.99).
+  - The cause is the loss balance. With weight 1 the BCE of the two gated variables adds
+    about 0.5 to the training loss. The MSE of all 10 variables is 0.13 (P-EWg), and each
+    one carries a tenth of it. So the gate terms make up about 80 % of the training loss,
+    and they train the same encoder, processor and decoder as the other variables.
+  - At +60 min P-EWcg-ar4 is still better than the GNN in `t_2m` and `u_10m`, but worse in
+    `qv_2m`.
+- **Sharper fields and more cold pools, but not better cold pools.**
+  - The t_2m power at 2–3 km rises from 0.39 to 0.53 of the truth's at +10 min.
+  - P-EWcg-ar4 finds 0.55 cold-pool objects per 1000 km² at +30 min (P-EWg-ar4 0.44, truth
+    1.03), at the same hit rate (0.16) and a higher false-alarm ratio (0.66 against 0.58).
+- **Consequences.**
+  - The gate works; its weight was too high. Put the BCE on the scale of one variable's MSE
+    (weight about 0.05, the log error 0.005) and check that the other variables return to
+    P-EWg's RMSE (P-EWcg-w).
+  - The cover loss at long leads is fixed in evaluation, not in training: cut each step's
+    probability at the quantile that keeps the cloud and rain cover of the initial state,
+    instead of at 0.5. That needs no new training and can be tested on the P-EWcg
+    checkpoints.
+  - For 2p: an auxiliary loss on the added variables can cost the shared ones more than the
+    added information gains. So the fixed per-variable weights of 2p have to include the
+    gate terms.
 
 #### 2p. Variable sets: do cloud and rain add skill?
 
