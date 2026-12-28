@@ -1192,8 +1192,11 @@ Findings:
   (P-EWcg). Done as one run, P-EWcg: cloud and rain now have exact zeros and no negative
   values, and the cloud-mask FSS is at the warp's level. But the gate loses cover at long
   leads, and its loss weight was too high: all other variables are 18–33 % worse at
-  +10 min. Next: P-EWcg-w (gate loss on the scale of one variable) and cover-keeping
-  thresholds in evaluation.
+  +10 min. P-EWcg-w (gate loss weights / 20) brings `t_2m` and `u_10m` back to P-EWg's
+  RMSE (`qv_2m` 4–8 % worse), and the cover-keeping gate in evaluation keeps the cloud and
+  rain cover at the truth's for the whole hour (cloud-mask FSS 0.82 at 8 km, +60 min, above
+  the warp). Cold-pool hit rates and births rise somewhat. P-EWcg-w with the cover gate is
+  the base for 2p.
 - Variable sets (2p): does predicting cloud and rain improve the other variables and the cold
   pools? Not answerable with the current setup; 2p lists what a fair comparison needs and the
   runs V0–V2o.
@@ -1653,6 +1656,72 @@ RMSE (physical units) of the other variables
   - For 2p: an auxiliary loss on the added variables can cost the shared ones more than the
     added information gains. So the fixed per-variable weights of 2p have to include the
     gate terms.
+
+**P-EWcg-w and the cover-keeping gate** (`machines/pipeline.l7d23_phase2_ewcgw.sh`,
+`machines/pipeline.l7d23_phase2_ewcg_cover.sh`; `*_ewcgw.csv`, `*_cover.csv`).
+- P-EWcg-w is P-EWcg with the gate loss weights divided by 20 (BCE 0.05, log error 0.005).
+- `--equi_gate_eval cover` (no new training) keeps, at each step and for each gated variable,
+  the cells with the largest gate probability: as many as are above the threshold in the
+  step's input state. Everything else is exactly 0, so the rollout keeps the initial cover.
+  Runs with it carry the suffix `-cov`.
+
+RMSE (physical units) at +10 / +30 / +60 min
+
+| Run | `qv_2m` | `t_2m` | `u_10m` |
+|---|---|---|---|
+| P-G4-ar4 | 0.295 / 0.449 / 0.529 | 0.330 / 0.490 / 0.582 | 0.230 / 0.348 / 0.404 |
+| P-EWg-ar4 | 0.250 / 0.401 / 0.506 | 0.209 / 0.351 / 0.478 | 0.157 / 0.262 / 0.350 |
+| P-EWcg-ar4 | 0.303 / 0.479 / 0.575 | 0.278 / 0.394 / 0.497 | 0.192 / 0.300 / 0.385 |
+| **P-EWcg-w-ar4** | 0.271 / 0.424 / 0.525 | **0.212 / 0.353 / 0.470** | **0.157 / 0.263 / 0.349** |
+| P-EWcg-w-ar4-cov | 0.271 / 0.424 / 0.526 | 0.212 / 0.354 / 0.474 | 0.157 / 0.263 / 0.350 |
+
+Cloud and rain at +10 / +60 min
+
+| Run | `tqc_dia` cover / truth | `tqc_dia` FSS 8 km | `tqc_dia` in-cloud p99 | rain cover / truth | rain FSS 8 km |
+|---|---|---|---|---|---|
+| truth | 1 | – | 1.06 / 1.08 | 1 | – |
+| warp_iter_nn | 1.00 / 0.98 | 0.97 / 0.78 | 1.07 / 1.06 | 0.98 / 0.97 | 0.86 / 0.36 |
+| P-EWg-ar4 | 2.8 / 2.8 | 0.59 / 0.49 | 0.51 / 0.24 | 2.3 / 4.8 | 0.72 / 0.17 |
+| P-EWcg-ar4 | 0.71 / 0.38 | 0.94 / 0.63 | 0.81 / 0.43 | 0.65 / 0.14 | 0.90 / 0.26 |
+| P-EWcg-w-ar4 | 0.71 / 0.57 | 0.93 / 0.74 | 0.88 / 0.55 | 0.82 / 0.33 | 0.93 / 0.47 |
+| **P-EWcg-w-ar4-cov** | **1.00 / 1.00** | **0.97 / 0.82** | 0.80 / 0.45 | **1.00 / 1.02** | **0.94 / 0.60** |
+
+Cold pools at +30 / +60 min
+
+| Run | Hit rate | False-alarm ratio | Objects per 1000 km² | Births per h and 1000 km² |
+|---|---|---|---|---|
+| truth | – | – | 1.03 / 1.06 | 2.21 / 2.31 |
+| P-EWg-ar4 | 0.167 / 0.040 | 0.58 / 0.48 | 0.44 / 0.17 | 0.41 / 0.18 |
+| P-EWcg-ar4 | 0.162 / 0.041 | 0.66 / 0.72 | 0.55 / 0.20 | 0.43 / 0.23 |
+| P-EWcg-w-ar4 | 0.186 / 0.060 | 0.59 / 0.63 | 0.49 / 0.24 | 0.56 / 0.28 |
+
+- **With the lower weight, the other variables are back at P-EWg's level.**
+  - `t_2m` and `u_10m` are within 1.5 % of P-EWg-ar4 at every lead, and `t_2m` is 2 % better at
+    +60 min.
+  - `qv_2m` stays 8 / 6 / 4 % worse at +10 / +30 / +60 min. It is the variable most tied to cloud,
+    so the cloud inputs or the remaining gate loss may still pull on it; to be checked with
+    `--equi_no_gate`, or with a lower weight still.
+- **The lower weight also helps the gate itself.** The cover at +60 min rises from 0.38 to 0.57
+  for cloud and from 0.14 to 0.33 for rain, and the FSS rises with it. The 4-step fine-tune no
+  longer shrinks the cover.
+- **The cover-keeping gate fixes the cover at long leads, at no cost in RMSE.**
+  - Cloud and rain cover stay at the truth's over the whole hour.
+  - The cloud FSS at 8 km at +60 min is 0.82, above the nearest-neighbour warp (0.78). Rain:
+    0.60 against 0.36 for the warp and 0.17 for P-EWg-ar4.
+  - The other variables change by at most 1 % (`t_2m` at +60 min).
+  - The cells it adds beyond p = 0.5 get small amounts, so the in-cloud p99 drops (0.45
+    against 1.08 kg m⁻² at +60 min). Rain cores are too weak in all gated runs (p99 0.001–0.003
+    against 0.008 mm s⁻¹). The amounts are the next weak point.
+- **First sign that better cloud and rain help the cold pools** (one seed each): P-EWcg-w-ar4
+  has hit rates of 0.186 / 0.060 against 0.167 / 0.040 for P-EWg-ar4, and 35–55 % more cold-pool
+  births. The false-alarm ratio is between those of P-EWg-ar4 and P-EWcg-ar4. The cover
+  gate changes the cold-pool metrics by about 0.01 at most.
+- **Consequences.**
+  - P-EWcg-w with `--equi_gate_eval cover` is the best phase-2 model, and the base for 2p and
+    phase 3.
+  - For 2p: the gate weights of P-EWcg-w go into the fixed per-variable weights.
+  - Open: the `qv_2m` gap, and the in-cloud amounts (a log-amount loss weight on the scale of
+    the BCE, or the amount from the warped state where the gate adds cells).
 
 #### 2p. Variable sets: do cloud and rain add skill?
 
