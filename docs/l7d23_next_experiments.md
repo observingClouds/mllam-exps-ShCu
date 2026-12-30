@@ -1198,8 +1198,10 @@ Findings:
   the warp). Cold-pool hit rates and births rise somewhat. P-EWcg-w with the cover gate is
   the base for 2p.
 - Variable sets (2p): does predicting cloud and rain improve the other variables and the cold
-  pools? Not answerable with the current setup; 2p lists what a fair comparison needs and the
-  runs V0–V2o.
+  pools? Yes, where the convection is (one seed each). Against V0 (6 variables), V2 (P-EWcg-w)
+  has 4–7 % lower `t_2m` RMSE and 3–5 % lower wind RMSE near rain, and 1.8–2.4× the cold-pool
+  hit rate. Radiation alone (V1) adds almost nothing, and the gate adds to the gain. The cost
+  is 3–10 % higher `t_2m` and `lhfl_s` RMSE away from rain and a higher `qv_2m` RMSE everywhere.
 
 #### 2n. The wind artefact: an imprint of the mesh in the decoder
 
@@ -1803,6 +1805,80 @@ the training.
   - rules 4 and 5, if used.
 - The fixed weights and the variable sets themselves are config and datastore changes (one
   datastore per set, from the same zarr).
+
+**Implementation.**
+- `--state_vars` (train_model) keeps only the named state variables. It also removes the
+  dropped ones from the boundary forcing, which carries the state variables, so that V0 does
+  not see cloud through the boundary. The datastores themselves stay unchanged.
+- The fixed weights: `ManualStateFeatureWeighting` at 0.1 for all 10 variables, in
+  `config.l7_domain23.fixedw.yaml` (made by the pipeline). Weights of variables outside the
+  set are ignored. 0.1 is what each variable gets in P-EWcg-w, so its loss is the same and
+  P-EWcg-w serves as V2 without retraining. P-EWg is V2 without the gate (same 10 variables,
+  same weights, continuous cloud and rain).
+- `machines/pipeline.l7d23_phase2_vsets.sh`: V0 and V1 on the P-EWcg-w architecture, minus
+  the cloud inputs and the gate (same recipe, seed 11). Scores with
+  `analysis/convective_scores.py`: RMSE of the 6 V0 variables over all interior cells, near
+  rain (within 5 km of truth rain > 0.1 mm/h at the start or the valid time; 38–43 % of the
+  cells) and away from it, with paired bootstrap intervals over the 1574 test starts.
+- V2o is not implemented yet.
+
+**Results (V0, V1, V2; one seed each).** RMSE of the 4-step models, relative to V0-ar4 (%);
+* = 90 % interval excludes 0. V2 = P-EWcg-w-ar4 (gate), V2ng = P-EWg-ar4 (no gate).
+
+| near rain | +10 min | | | +30 min | | | +60 min | | |
+|---|---|---|---|---|---|---|---|---|---|
+| | V1 | V2ng | V2 | V1 | V2ng | V2 | V1 | V2ng | V2 |
+| `t_2m` | +1.6* | −9.1* | −7.4* | −0.1* | −7.0* | −7.0* | −1.6* | −1.5* | −4.2* |
+| `u_10m` | +2.1* | −2.8* | −2.8* | +0.2* | −4.7* | −4.8* | −1.8* | −2.2* | −3.1* |
+| `v_10m` | +1.6* | −3.6* | −3.8* | +0.6* | −5.4* | −5.1* | −0.7* | −1.8* | −1.4* |
+| `pres_sfc` | −2.4* | −2.1* | −2.4* | −3.0* | −3.1* | −3.4* | −3.9* | −4.0* | −4.1* |
+| `lhfl_s` | +2.3* | −0.5* | +1.8* | +1.1* | −2.1* | −2.2* | +0.6* | +2.8* | +0.2 |
+| `qv_2m` | +4.9* | +8.0* | +16.6* | +1.4* | +1.6* | +6.3* | +0.1 | +2.5* | +4.8* |
+
+| away from rain | +10 min | | | +30 min | | | +60 min | | |
+|---|---|---|---|---|---|---|---|---|---|
+| | V1 | V2ng | V2 | V1 | V2ng | V2 | V1 | V2ng | V2 |
+| `t_2m` | +2.7* | +5.3* | +5.0* | +2.2* | +3.1* | +3.0* | +2.6* | +8.1* | +9.6* |
+| `u_10m` | +1.6* | +3.6* | +4.0* | −1.2* | −2.4* | −1.9* | −4.6* | −5.1* | −4.8* |
+| `v_10m` | +1.7* | +4.2* | +4.5* | +1.0* | +0.7* | +1.7* | −0.8* | −0.8* | −0.1 |
+| `pres_sfc` | −1.7* | −1.4* | −1.5* | −1.4* | −1.9* | −1.8* | −0.9 | −2.5* | −2.3* |
+| `lhfl_s` | +2.3* | +7.7* | +8.6* | +0.6* | +4.6* | +5.1* | −0.1 | +4.7* | +3.9* |
+| `qv_2m` | +4.6* | +6.9* | +15.5* | +1.7* | +3.6* | +11.1* | −0.1 | +2.7* | +8.5* |
+
+Cold pools (`t_2m` anomaly below −0.5 K; truth's births 3.0–3.3 per h and 1000 km²):
+
+| | V0-ar4 | V1-ar4 | V2ng | V2 | V2, cover gate |
+|---|---|---|---|---|---|
+| hit rate +30 / +60 min | 0.191 / 0.044 | 0.175 / 0.044 | 0.312 / 0.075 | 0.338 / 0.106 | 0.339 / 0.108 |
+| births +30 / +60 min | 0.37 / 0.16 | 0.38 / 0.15 | 0.76 / 0.35 | 1.01 / 0.53 | 1.02 / 0.57 |
+| area fraction +60 min (truth 0.019) | 0.002 | 0.002 | 0.004 | 0.005 | 0.006 |
+
+- **Radiation alone adds almost nothing.** V1 is within ±3 % of V0 near rain, and its cold
+  pools are the same. Only `pres_sfc` gains (2–4 %).
+- **Cloud and rain add skill where the convection is.** Near rain, V2 has 7 % lower `t_2m`
+  RMSE at +10 and +30 min and 4 % at +60 min, and 3–5 % lower wind RMSE; V1 does not. The
+  cold pools gain most: hit rate ×1.8 at +30 min and ×2.4 at +60 min, births ×2.7 and ×3.4 (V2
+  against V0).
+- **The gate adds to it.** V2 against V2ng: hit rate +8 % at +30 min and +41 % at +60 min,
+  births +34 % and +52 %, and `t_2m` near rain at +60 min −4.2 % instead of −1.5 %.
+- **But the shared variables get worse away from rain**: `t_2m` 3–10 %, `lhfl_s` 4–9 %, and
+  the wind at +10 min about 4 %. The model with 10 variables (and the same 13.4 M parameters)
+  seems to spend capacity on the convection that the quiet regions then miss.
+- **`qv_2m` is worse with cloud everywhere**, twice as much with the gate (+5 to +17 %) as
+  without (+2 to +8 %). This is the `qv_2m` gap of P-EWcg-w (2o), now measured against a
+  model without cloud.
+- The cover gate changes the shared variables by ≤ 0.5 % and adds little to the cold pools.
+- Caveats: one seed per set. V0 and V1 have no cloud inputs at all, while V2 also has the
+  cloud inputs of P-EWcg; the gain is that of the whole cloud treatment.
+- The cold pools of all models are still far from the truth's (births at +60 min 0.5 of 3.1).
+  The cloud information helps, but the deterministic model still loses most cold pools
+  within the hour.
+
+**Next.**
+- 2 more seeds for V0 and V2 (≈ 14 GPU h), to put seed spread next to the gains.
+- Why `qv_2m` and the dry regions get worse: per-variable training curves, and a larger
+  model (hidden 256) for V2, to test the capacity explanation.
+- V2o, the upper bound with the truth's cloud and rain in the rollout.
 
 ### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
 
