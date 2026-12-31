@@ -1202,6 +1202,7 @@ Findings:
   has 4–7 % lower `t_2m` RMSE and 3–5 % lower wind RMSE near rain, and 1.8–2.4× the cold-pool
   hit rate. Radiation alone (V1) adds almost nothing, and the gate adds to the gain. The cost
   is 3–10 % higher `t_2m` and `lhfl_s` RMSE away from rain and a higher `qv_2m` RMSE everywhere.
+  A 1.6× wider V2 does not reduce that cost, so it is not a lack of capacity.
 
 #### 2n. The wind artefact: an imprint of the mesh in the decoder
 
@@ -1874,10 +1875,47 @@ Cold pools (`t_2m` anomaly below −0.5 K; truth's births 3.0–3.3 per h and 10
   The cloud information helps, but the deterministic model still loses most cold pools
   within the hour.
 
+**Capacity test (P-EWcg-w-h256).** Is the loss away from rain a lack of capacity? P-EWcg-w
+with hidden_dim 256 (was 200) and 80 vector channels (was 64): 21.8 M parameters instead of
+13.4 M, otherwise the same (`machines/pipeline.l7d23_phase2_cap.sh`). RMSE relative to
+V0-ar4 (%), 4-step models:
+
+| | near rain, +10/+30/+60 min | | away from rain, +10/+30/+60 min | |
+|---|---|---|---|---|
+| | V2 | V2-h256 | V2 | V2-h256 |
+| `t_2m` | −7.4* / −7.0* / −4.2* | −7.2* / −6.8* / −3.6* | +5.0* / +3.0* / +9.6* | +4.7* / +3.3* / +9.9* |
+| `u_10m` | −2.8* / −4.8* / −3.1* | −0.6* / −2.6* / +0.6* | +4.0* / −1.9* / −4.8* | +7.3* / +2.8* / +1.6* |
+| `lhfl_s` | +1.8* / −2.2* / +0.2 | +2.8* / −1.8* / +1.1* | +8.6* / +5.1* / +3.9* | +8.7* / +4.0* / +2.3* |
+| `qv_2m` | +16.6* / +6.3* / +4.8* | +16.0* / +5.5* / +3.4* | +15.5* / +11.1* / +8.5* | +13.6* / +9.0* / +5.6* |
+
+| | V0-ar4 | V2 | V2-h256 |
+|---|---|---|---|
+| cold-pool hit rate +30 / +60 min | 0.191 / 0.044 | 0.338 / 0.106 | 0.348 / 0.097 |
+| births +30 / +60 min | 0.37 / 0.16 | 1.01 / 0.53 | 1.07 / 0.53 |
+| cloud-mask FSS 8 km, +60 min | – | 0.74 | 0.76 |
+| rain-mask FSS 8 km, +60 min | – | 0.47 | 0.42 |
+
+- **More capacity does not close the gap.** Away from rain `t_2m` is as much worse as
+  before, the wind is worse than with the smaller model, and `qv_2m` gains only 1–3 points.
+  Near rain the `t_2m` gain stays, the wind gain shrinks. Cold pools and cloud: unchanged
+  within noise.
+- So the cost away from rain comes from the variables themselves, not from the model size.
+  P-EWg (no gate, no cloud inputs) has the same cost, and V1 (radiation) a much smaller one,
+  so it comes with `tqc_dia` and rain in the state and the loss. A likely mechanism: the
+  cloud models also make cold pools where there are none (false-alarm ratio at +60 min 0.63
+  against 0.53 for V0), and those spurious cold pools land in the cells away from rain.
+- The wider model takes 1.3× the time per epoch (fine-tune 2 h 25 min).
+- Found on the way: a memory leak in the Gaussian decoder. Its weight cache was keyed by
+  the id of the graph tensor, which is new with every batch, so the cache grew (≈ 0.4 GB per
+  5 min) until the GPU ran out of memory late in training (V0, V2-h256). Fixed: the key is
+  now the shape, device and values of the edge features. Results are unaffected.
+
 **Next.**
-- 2 more seeds for V0 and V2 (≈ 14 GPU h), to put seed spread next to the gains.
-- Why `qv_2m` and the dry regions get worse: per-variable training curves, and a larger
-  model (hidden 256) for V2, to test the capacity explanation.
+- Loss weights instead of capacity: lower the weight of `tqc_dia` and rain (and their gate
+  terms) and raise that of `qv_2m`, to find the trade-off between the gain near rain and the
+  cost away from it.
+- Check the false-alarm mechanism: the `t_2m` error away from rain in cells where the
+  model has a cold pool and the truth has none.
 - V2o, the upper bound with the truth's cloud and rain in the rollout.
 
 ### Phase 3: noise structure and small scales (ensemble; fine-tuned from the best phase-2 model)
