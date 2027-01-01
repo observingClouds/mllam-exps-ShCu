@@ -1,0 +1,6 @@
+outs:
+- md5: 66ae2cd5b182172ca60ed82121121c03.dir
+  size: 8080505013
+  nfiles: 2748
+  hash: md5
+  path: pred_p2-ewcgw-ar4-cov.test30.zarr
