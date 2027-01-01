@@ -1,0 +1,6 @@
+outs:
+- md5: 15d76ae07d6c1c936f737031e5af1dc2.dir
+  size: 171542543
+  nfiles: 1
+  hash: md5
+  path: p2-v0
