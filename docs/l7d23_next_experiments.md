@@ -1202,7 +1202,11 @@ Findings:
   has 4–7 % lower `t_2m` RMSE and 3–5 % lower wind RMSE near rain, and 1.8–2.4× the cold-pool
   hit rate. Radiation alone (V1) adds almost nothing, and the gate adds to the gain. The cost
   is 3–10 % higher `t_2m` and `lhfl_s` RMSE away from rain and a higher `qv_2m` RMSE everywhere.
-  A 1.6× wider V2 does not reduce that cost, so it is not a lack of capacity.
+  A 1.6× wider V2 does not reduce that cost, so it is not a lack of capacity. Separating the
+  variables shows that `tqc_dia` carries the gain: V0 + `tqc_dia` alone is 9–10 % better in
+  `t_2m` near rain over the first 30 min, also better than V0 away from rain, and costs a
+  quarter of V2's `qv_2m`. Rain keeps cold pools alive for 5 h, but misplaced, which costs
+  RMSE; the radiation fields add only cost.
 
 #### 2n. The wind artefact: an imprint of the mesh in the decoder
 
@@ -1910,7 +1914,65 @@ V0-ar4 (%), 4-step models:
   5 min) until the GPU ran out of memory late in training (V0, V2-h256). Fixed: the key is
   now the shape, device and values of the edge features. Results are unaffected.
 
+**300-min rollouts (V0, V2).** `machines/pipeline.l7d23_phase2_long.sh`: 30 steps from 87
+test starts 3 h apart (`--eval_start_stride 18`), V2 with the cover gate, plotted with
+`analysis/long_rollout_plots.py`. V2 keeps cold pools and about twice V0's `t_2m` variance
+for the whole 5 h, but after about an hour they are misplaced: `t_2m` RMSE 0.160 against
+0.163 K at +60 min, 0.200 against 0.201 K at +300 min. Both models lose the cold tail in the
+first hour (1 % quantile of the anomaly −0.67 K for V0, −0.75 K for V2, truth −0.94 K at
++60 min) and then stay stable. `u_10m`: no difference.
+
+**Which cloud variable? (V0t, V0r, V0tr).** `machines/pipeline.l7d23_phase2_vcloud.sh`: V0 plus
+`tqc_dia` only (V0t), plus `rain_gsp_rate` only (V0r), and plus both (V0tr, V2 without the
+radiation fields). The same recipe, seed, fixed weights (0.1), cloud inputs and gate (gate
+loss weights 0.05 / 0.005) as V2, with the gate and the nearest-neighbour warp only on the
+added variables. Each run took 6 h for the training, the fine-tune and both evaluations.
+RMSE relative to V0-ar4 (%), 4-step models, 1574 starts; * = 90 % interval excludes 0:
+
+| | near rain, +10/+30/+60 min | | | |
+|---|---|---|---|---|
+| | V0t | V0r | V0tr | V2 |
+| `t_2m` | −9.9* / −9.3* / −3.5* | −4.0* / +0.6* / +1.9* | −9.1* / −7.2* / −4.1* | −7.4* / −7.0* / −4.2* |
+| `u_10m` | −5.3* / −5.4* / −1.3* | −1.6* / −0.8* / −0.0 | −3.8* / −5.3* / −2.5* | −2.8* / −4.8* / −3.1* |
+| `qv_2m` | +3.9* / −0.4* / +1.5* | +8.3* / +2.4* / +1.7* | +12.5* / +2.8* / +1.7* | +16.6* / +6.3* / +4.8* |
+
+| | away from rain, +10/+30/+60 min | | | |
+|---|---|---|---|---|
+| | V0t | V0r | V0tr | V2 |
+| `t_2m` | −2.3* / −4.4* / −0.8* | +1.3* / +0.7* / +4.2* | +1.7* / −0.0 / +5.8* | +5.0* / +3.0* / +9.6* |
+| `u_10m` | +2.0* / −2.1* / −3.4* | +1.4* / −2.8* / −4.7* | +4.0* / −2.2* / −4.4* | +4.0* / −1.9* / −4.8* |
+| `lhfl_s` | +4.2* / +1.9* / +1.7* | +4.0* / +1.9* / +0.6* | +6.2* / +2.2* / +1.9* | +8.6* / +5.1* / +3.9* |
+| `qv_2m` | +4.0* / +1.5* / +2.1* | +7.4* / +3.7* / +1.9* | +10.2* / +5.1* / +2.2* | +15.5* / +11.1* / +8.5* |
+
+| | V0-ar4 | V0t | V0r | V0tr | V2 |
+|---|---|---|---|---|---|
+| cold-pool hit rate +30 / +60 min | 0.191 / 0.044 | 0.316 / 0.078 | 0.248 / 0.058 | 0.366 / 0.106 | 0.338 / 0.106 |
+| false-alarm ratio +60 min | 0.53 | 0.58 | 0.65 | 0.62 | 0.63 |
+| births +30 / +60 min | 0.37 / 0.16 | 1.04 / 0.39 | 0.40 / 0.22 | 1.03 / 0.47 | 1.01 / 0.53 |
+| `t_2m` RMSE, 300-min set, +60 / +300 min (K) | 0.163 / 0.201 | 0.157 / 0.203 | 0.170 / 0.221 | 0.159 / 0.200 | 0.160 / 0.200 |
+| anomaly 1 % quantile +60 / +300 min (truth −0.94 / −0.93 K) | −0.67 / −0.64 | −0.69 / −0.63 | −0.78 / −0.75 | −0.75 / −0.67 | −0.75 / −0.66 |
+
+- **`tqc_dia` carries the gain.** V0t has the largest `t_2m` and wind gain near rain up to
+  +30 min, is the only cloud model better than V0 away from rain, and costs a quarter of
+  V2's `qv_2m`. It is the best set for the question so far.
+- **Rain alone adds little skill.** Its gain near rain is gone by +30 min. It keeps the most
+  cold-pool variance: the deepest cold tail and the most `t_2m` spectral power at every lead.
+  But it has the most false alarms and, over 300 min, the highest RMSE (+10 % at +300 min).
+  Its cells are small, ragged and often near the boundary.
+- **Rain on top of `tqc_dia` adds cold pools, not skill.** V0tr has the highest hit rate
+  (as high as V2), but loses V0t's gain away from rain, as the false-alarm mechanism
+  predicts. V0tr and V2 agree in nearly every score, including the rain FSS (8 km, +60 min:
+  0.44 and 0.47). The radiation fields only add the `qv_2m` cost (V2 against V0tr).
+- Over 300 min V0t's gain fades after 2 h (RMSE like V0), and its tail and spectrum lie
+  between V0 and V2.
+- Caveat: one seed each, and V0t and V0r differ by a few percent in some scores.
+- `cloud_metrics.py` needs both cloud variables, so it scores V0tr and V2 only.
+- Checkpoints: `models/l7d23_phase2/p2-v0{t,r,tr}{,-ar4}` and the 300-min rollouts in
+  `predictions/`, all in DVC.
+
 **Next.**
+- V0t as the new base: repeat with 2 more seeds for V0, V0t and V0tr to check that the
+  differences between them are larger than the seed spread.
 - Loss weights instead of capacity: lower the weight of `tqc_dia` and rain (and their gate
   terms) and raise that of `qv_2m`, to find the trade-off between the gain near rain and the
   cost away from it.

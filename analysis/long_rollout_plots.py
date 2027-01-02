@@ -6,7 +6,8 @@ and rain against the truth:
                    of the truth and of the runs that predict it as contours
   qq_t_2m.png      quantile-quantile plots of t_2m and of its anomaly, forecast against
                    truth over all interior cells and forecasts, one line per --leads
-  spectra.png      power spectra of t_2m and u_10m and their ratio forecast / truth, per lead
+  qq_by_run.png    the same for the anomaly, one panel per lead and one line per run
+  spectra.png      power spectra of t_2m and u_10m as the ratio forecast / truth, per lead
                    (0.25 km raster of the interior, square windows of --win_km fully inside
                    it, mean removed, 2-D Hann window; as analysis/fine_spectra.py)
 The map forecast is --start, or else the common start with the most truth rain over the
@@ -209,28 +210,41 @@ fig.suptitle(f"Quantile-quantile plots of t_2m, {len(starts)} forecasts, all int
 fig.savefig(f"{args.out_dir}/qq_t_2m.png", dpi=110)
 plt.close(fig)
 
-fig, ax = plt.subplots(2, len(SV), figsize=(5.2 * len(SV), 8.4), constrained_layout=True,
-                       sharex=True)
-ls = {n: s for n, s in zip(names, ["--", "-", ":", "-."])}
-for c, var in enumerate(SV):
+rcol = {n: c for n, c in zip(names, plt.get_cmap("tab10").colors)}
+fig, ax = plt.subplots(len(SV), len(kl), figsize=(3.6 * len(kl), 3.4 * len(SV)),
+                       constrained_layout=True, sharex=True, sharey="row")
+for r, var in enumerate(SV):
     d = spdf[spdf["var"] == var]
-    for k in kl:
+    for c, k in enumerate(kl):
         tr = d[(d.run == "truth") & (d.lead_min == lead_min[k])].power.values
-        ax[0, c].loglog(wl_mid, tr, color=col[k], lw=2.5, alpha=0.35)
         for n in names:
             f = d[(d.run == n) & (d.lead_min == lead_min[k])].power.values
-            ax[0, c].loglog(wl_mid, f, ls[n], color=col[k], lw=1.2)
-            ax[1, c].semilogx(wl_mid, f / tr, ls[n], color=col[k], lw=1.2,
-                              label=f"{labels[n]}, +{lead_min[k]} min")
-    ax[1, c].axhline(1, color="k", lw=0.8)
-    ax[0, c].set_title(f"{var}: power (thick, faint: truth)")
-    ax[1, c].set_title(f"{var}: forecast / truth")
-    ax[1, c].set_xlabel("wavelength (km)")
-    ax[0, c].invert_xaxis()
-ax[1, 0].legend(fontsize=7, ncol=2)
-fig.suptitle(f"Spectra, {len(starts)} forecasts, {len(wins)} windows of {args.win_km:g} km; "
-             + ", ".join(f"{s} {labels[n]}" for n, s in ls.items() if n in names))
+            ax[r, c].loglog(wl_mid, f / tr, color=rcol[n], lw=1.4, label=labels[n])
+        ax[r, c].axhline(1, color="k", lw=0.8)
+        ax[r, c].set_title(f"{var}, +{lead_min[k]} min")
+        ax[-1, c].set_xlabel("wavelength (km)")
+    ax[r, 0].set_ylabel("power forecast / truth")
+ax[0, 0].legend(fontsize=8)
+fig.suptitle(f"Spectral power relative to the truth, {len(starts)} forecasts, "
+             f"{len(wins)} windows of {args.win_km:g} km")
 fig.savefig(f"{args.out_dir}/spectra.png", dpi=110)
+plt.close(fig)
+
+fig, ax = plt.subplots(1, len(kl), figsize=(3.6 * len(kl), 3.8), constrained_layout=True,
+                       sharex=True, sharey=True)
+for c, k in enumerate(kl):
+    qt = np.quantile(np.concatenate(anom[("truth", k)]), q)
+    for n in names:
+        ax[c].plot(qt, np.quantile(np.concatenate(anom[(n, k)]), q), ".-", ms=2.5, lw=1,
+                   color=rcol[n], label=labels[n])
+    lo, hi = qt[0] - 0.1, qt[-1] + 0.1
+    ax[c].plot([lo, hi], [lo, hi], "k--", lw=0.8)
+    ax[c].set_title(f"+{lead_min[k]} min")
+    ax[c].set_xlabel("truth anomaly (K)")
+ax[0].set_ylabel("forecast anomaly (K)")
+ax[0].legend(fontsize=8)
+fig.suptitle("Quantile-quantile plots of t_2m minus the domain median, per run")
+fig.savefig(f"{args.out_dir}/qq_by_run.png", dpi=110)
 plt.close(fig)
 
 # --- a summary table: RMSE and quantiles of the cold tail per lead ---------------------------
